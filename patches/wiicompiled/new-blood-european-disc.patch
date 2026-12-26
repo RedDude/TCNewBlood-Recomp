@@ -1,0 +1,1904 @@
+diff --git a/runtime/include/bluetooth/bt_remote_link.h b/runtime/include/bluetooth/bt_remote_link.h
+index 4beea04..3ca818c 100644
+--- a/runtime/include/bluetooth/bt_remote_link.h
++++ b/runtime/include/bluetooth/bt_remote_link.h
+@@ -96,6 +96,9 @@ private:
+     bool m_connectWanted = false;
+     bool m_guestInitiated = false;
+     bool m_everReady = false;
++    // When the game closed the channels of a remote that was ready, to turn it away: the remote goes
++    // off instead of opening them again. 0 while it has not.
++    uint64_t m_turnedAwayAtUs = 0;
+     uint8_t m_ident = 0;
+     uint64_t m_stateSinceUs = 0;
+     uint64_t m_retryAtUs = 0;
+diff --git a/runtime/include/guest_abi/guest_region.h b/runtime/include/guest_abi/guest_region.h
+index a5f2dd1..245bf14 100644
+--- a/runtime/include/guest_abi/guest_region.h
++++ b/runtime/include/guest_abi/guest_region.h
+@@ -18,6 +18,9 @@
+ // SecondForeignGame is another build of that game, such as its release for another region, with
+ // its own table (guest_abi/second_foreign_game_addresses.inc) and facts. Both columns are in every
+ // row, so one compiled runtime serves both builds; the translator picks the column a build uses.
++//
++// ThirdForeignGame is one more, guest_abi/third_foreign_game_addresses.inc: another game of the same
++// project, such as a sequel.
+ 
+ #include <cstddef>
+ #include <cstdint>
+@@ -30,8 +33,9 @@ enum class Id : uint8_t {
+     NtscJ = 2,
+     ForeignGame = 3,
+     SecondForeignGame = 4,
++    ThirdForeignGame = 5,
+ };
+-inline constexpr size_t kCount = 5;
++inline constexpr size_t kCount = 6;
+ 
+ struct Row {
+     uint32_t address[kCount];
+@@ -82,6 +86,18 @@ inline constexpr ForeignAddress kSecondForeignAddresses[] = {
+ inline constexpr size_t kSecondForeignAddressCount =
+     sizeof(kSecondForeignAddresses) / sizeof(kSecondForeignAddresses[0]) - 1;
+ 
++// And for the third.
++inline constexpr ForeignAddress kThirdForeignAddresses[] = {
++#if __has_include("guest_abi/third_foreign_game_addresses.inc")
++#define MKW_FOREIGN_ADDRESS(pal, address) {0x##pal##u, 0x##address##u},
++#include "guest_abi/third_foreign_game_addresses.inc"
++#undef MKW_FOREIGN_ADDRESS
++#endif
++    {0xFFFFFFFFu, 0u},
++};
++inline constexpr size_t kThirdForeignAddressCount =
++    sizeof(kThirdForeignAddresses) / sizeof(kThirdForeignAddresses[0]) - 1;
++
+ constexpr bool ForeignAddressesAreSorted(const ForeignAddress* table, size_t count) {
+     for (size_t i = 1; i < count; ++i) {
+         if (table[i - 1].pal >= table[i].pal) {
+@@ -94,6 +110,8 @@ static_assert(ForeignAddressesAreSorted(kForeignAddresses, kForeignAddressCount)
+               "foreign_game_addresses.inc must be sorted by PAL address, each once");
+ static_assert(ForeignAddressesAreSorted(kSecondForeignAddresses, kSecondForeignAddressCount),
+               "second_foreign_game_addresses.inc must be sorted by PAL address, each once");
++static_assert(ForeignAddressesAreSorted(kThirdForeignAddresses, kThirdForeignAddressCount),
++              "third_foreign_game_addresses.inc must be sorted by PAL address, each once");
+ 
+ constexpr bool Precedes(Id region, uint32_t address, const Range& range) {
+     return region < range.region || (region == range.region && address < range.first);
+@@ -120,7 +138,7 @@ struct Mapping {
+ 
+ // Whether a region is one of the foreign games' columns, which hold only the addresses they have.
+ constexpr bool IsForeign(Id region) {
+-    return region == Id::ForeignGame || region == Id::SecondForeignGame;
++    return region == Id::ForeignGame || region == Id::SecondForeignGame || region == Id::ThirdForeignGame;
+ }
+ 
+ constexpr Mapping MapForeign(uint32_t pal, const ForeignAddress* table, size_t count) {
+@@ -150,6 +168,9 @@ constexpr Mapping Map(uint32_t pal, Id region) {
+     if (region == Id::SecondForeignGame) {
+         return MapForeign(pal, kSecondForeignAddresses, kSecondForeignAddressCount);
+     }
++    if (region == Id::ThirdForeignGame) {
++        return MapForeign(pal, kThirdForeignAddresses, kThirdForeignAddressCount);
++    }
+     size_t lo = 0;
+     size_t hi = kRangeCount;
+     while (lo < hi) {
+@@ -176,8 +197,10 @@ constexpr Row RowOf(uint32_t pal) {
+     const Mapping ntscJ = Map(pal, Id::NtscJ);
+     const Mapping foreign = Map(pal, Id::ForeignGame);
+     const Mapping secondForeign = Map(pal, Id::SecondForeignGame);
++    const Mapping thirdForeign = Map(pal, Id::ThirdForeignGame);
+     return ntscU.found && ntscJ.found
+-               ? Row{{pal, ntscU.address, ntscJ.address, foreign.address, secondForeign.address}}
++               ? Row{{pal, ntscU.address, ntscJ.address, foreign.address, secondForeign.address,
++                     thirdForeign.address}}
+                : throw "PAL address outside guest_abi/guest_versions.inc";
+ }
+ 
+@@ -196,7 +219,7 @@ template <uint32_t Pal>
+ inline uint32_t Address() noexcept {
+     constexpr Row row = RowOf(Pal);
+     if constexpr (row.address[1] == Pal && row.address[2] == Pal && row.address[3] == Pal &&
+-                  row.address[4] == Pal) {
++                  row.address[4] == Pal && row.address[5] == Pal) {
+         return Pal;
+     } else {
+         const uint32_t address = row.In(Current());
+@@ -276,6 +299,11 @@ inline constexpr Facts kFacts[kCount] = {
+ #else
+     {"", '\0', 0u, 0u, 0u, "", "", "", "", ""},
+ #endif
++#if __has_include("guest_abi/third_foreign_game_facts.inc")
++#include "guest_abi/third_foreign_game_facts.inc"
++#else
++    {"", '\0', 0u, 0u, 0u, "", "", "", "", ""},
++#endif
+ };
+ 
+ inline const Facts& CurrentFacts() noexcept { return kFacts[static_cast<size_t>(Current())]; }
+@@ -292,6 +320,13 @@ inline constexpr uint32_t kForeignGameIosVersion =
+ inline constexpr uint32_t kSecondForeignGameIosVersion =
+ #if __has_include("guest_abi/second_foreign_game_ios.inc")
+ #include "guest_abi/second_foreign_game_ios.inc"
++#else
++    0u
++#endif
++    ;
++inline constexpr uint32_t kThirdForeignGameIosVersion =
++#if __has_include("guest_abi/third_foreign_game_ios.inc")
++#include "guest_abi/third_foreign_game_ios.inc"
+ #else
+     0u
+ #endif
+@@ -304,6 +339,8 @@ inline uint32_t ForeignGameIosVersion() noexcept {
+         return kForeignGameIosVersion;
+     case Id::SecondForeignGame:
+         return kSecondForeignGameIosVersion;
++    case Id::ThirdForeignGame:
++        return kThirdForeignGameIosVersion;
+     default:
+         return 0u;
+     }
+diff --git a/runtime/include/trauma_center_disc.h b/runtime/include/trauma_center_disc.h
+index 826cc47..2c235cd 100644
+--- a/runtime/include/trauma_center_disc.h
++++ b/runtime/include/trauma_center_disc.h
+@@ -31,6 +31,17 @@ inline bool Running() noexcept {
+     return Usa() || Europe();
+ }
+ 
++// The other game of the engine, Trauma Center: New Blood, on its European disc. It is not Running():
++// its functions and memory are its own (docs/NEW_BLOOD.md).
++inline bool NewBlood() noexcept {
++    return GuestRegion::ForeignGameAddress("RK2P01", 1u) != 0;
++}
++
++// Either game, for what does not depend on where the game keeps things.
++inline bool AnyGame() noexcept {
++    return Running() || NewBlood();
++}
++
+ // Where the running disc keeps something: usa on the USA disc, europe on the European one.
+ inline uint32_t Address(uint32_t usa, uint32_t europe) noexcept {
+     return Europe() ? europe : usa;
+diff --git a/runtime/src/dynamic_aspect.cpp b/runtime/src/dynamic_aspect.cpp
+index c7050c5..eb0d3af 100644
+--- a/runtime/src/dynamic_aspect.cpp
++++ b/runtime/src/dynamic_aspect.cpp
+@@ -186,6 +186,17 @@ bool FrameIsWide() {
+ 
+ void ApplyForeignPicture() {
+     static int applied = -1;
++    if (TraumaCenterDisc::NewBlood()) {
++        // It asks the console for the TV's shape and draws its frame squeezed for a 16:9 one, which
++        // the TV widens: nothing to undo here, only to show the frame as 16:9.
++        if (applied != 0) {
++            applied = 0;
++            AuroraSetViewportPolicy(AURORA_VIEWPORT_16_9);
++            VIUnlockAspectRatio();
++            AuroraSetWidePicture(0.0f);
++        }
++        return;
++    }
+     const int wideScenes = g_requestedWidePicture.load(std::memory_order_acquire) ? 1 : 0;
+     const int drawnScenes = KeepsPicturesShape() ? g_requestedDrawnScenes.load(std::memory_order_acquire) : 0;
+     const int requested = (FrameIsWide() ? 1 : 0) | (wideScenes << 1) | (drawnScenes << 2);
+@@ -226,7 +237,7 @@ void SetDrawnScenes(DrawnScenes scenes) {
+ float WidePictureAspectScale(float requestedAspect) {
+     // While the frame is wide the camera is too, even when its 3D scene is then cut to 4:3 between
+     // bars: the scene must sit in the middle of the frame at its own shape either way.
+-    if (!GuestRegion::IsForeignGame() || !FrameIsWide()) {
++    if (!GuestRegion::IsForeignGame() || TraumaCenterDisc::NewBlood() || !FrameIsWide()) {
+         return 1.0f;
+     }
+     // Only the cameras made for the TV picture: 4:3, or close to it for a picture a little taller or
+diff --git a/runtime/src/hle/bluetooth/bt_remote_link.cpp b/runtime/src/hle/bluetooth/bt_remote_link.cpp
+index f12938e..75353fb 100644
+--- a/runtime/src/hle/bluetooth/bt_remote_link.cpp
++++ b/runtime/src/hle/bluetooth/bt_remote_link.cpp
+@@ -72,6 +72,7 @@ void RemoteLink::ClearConnection() {
+     m_channels.clear();
+     m_guestInitiated = false;
+     m_everReady = false;
++    m_turnedAwayAtUs = 0;
+ }
+ 
+ bool RemoteLink::Discoverable() const {
+@@ -110,6 +111,16 @@ void RemoteLink::Tick(uint64_t nowUs) {
+             m_connectWanted = false;
+             return;
+         }
++        if (m_turnedAwayAtUs != 0) {
++            // The game lets the connection itself go a moment later; a remote does not wait for long.
++            constexpr uint64_t kPowerOffUs = 4000000;
++            if (nowUs - m_turnedAwayAtUs > kPowerOffUs) {
++                DropFromRemote(kReasonRemoteUserTerminated);
++                m_connectWanted = false;
++                host.OnGuestDisconnect(m_slot);
++            }
++            return;
++        }
+         if (!m_guestInitiated) {
+             const Channel* control = FindByPsm(kPsmHidControl);
+             if (control == nullptr) {
+@@ -498,6 +509,9 @@ void RemoteLink::HandleDisconnectionRequest(uint8_t ident, const uint8_t* p, siz
+     PutLe16(reply, dcid);
+     PutLe16(reply, scid);
+     SendSignal(kDisconnectionResponse, ident, reply);
++    if (m_everReady && m_turnedAwayAtUs == 0) {
++        m_turnedAwayAtUs = std::max<uint64_t>(m_nowUs, 1);
++    }
+     m_channels.erase(std::remove_if(m_channels.begin(), m_channels.end(),
+                                     [&](const Channel& c) { return c.localCid == dcid; }),
+                      m_channels.end());
+diff --git a/runtime/src/hle/bluetooth/emulated_remote.cpp b/runtime/src/hle/bluetooth/emulated_remote.cpp
+index beaeb97..2df47bd 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote.cpp
+@@ -476,7 +476,7 @@ void EmulatedRemote::AppendIr(std::vector<uint8_t>& out, size_t bytes) const {
+         // Trauma Center: Second Opinion reads the camera's vertical axis the other way round from
+         // Mario Kart Wii (its pointer moved up when the mouse moved down), so it gets the dots
+         // mirrored vertically. The horizontal axis is the same for both.
+-        const bool mirrorY = TraumaCenterDisc::Running();
++        const bool mirrorY = TraumaCenterDisc::AnyGame();
+         const auto place = [&](float x, float y) {
+             const float turnedX = c * x + s * y;
+             const float turnedY = -s * x + c * y;
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index 4c923c9..2a952ce 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -1,7 +1,7 @@
+ // Routes the first remote slot to the emulated Wii Remote (emulated_remote.h) for a foreign game while
+ // no real remote is attached there, and feeds it the PC's controls: every GameCube pad as the runtime's
+ // input bindings map it (F10), the keyboard and any controller together, and the mouse as the pointer,
+-// its buttons as A and B.
++// its buttons as A and B. New Blood gets a second one, for a second player with a game controller.
+ 
+ #include "bluetooth/emulated_remote_host.h"
+ 
+@@ -18,6 +18,7 @@
+ #include "trauma_center_story.h"
+ #include "wiimote_host.h"
+ 
++#include <SDL3/SDL_gamepad.h>
+ #include <SDL3/SDL_keyboard.h>
+ #include <SDL3/SDL_mouse.h>
+ #include <SDL3/SDL_video.h>
+@@ -25,6 +26,7 @@
+ #include <dolphin/pad.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <chrono>
+ #include <cmath>
+@@ -34,6 +36,9 @@ namespace Bluetooth {
+ namespace {
+ 
+ constexpr size_t kEmulatedSlot = 0;
++// New Blood is played by two: this one is the second player's, with a game controller of their own.
++constexpr size_t kSecondSlot = 1;
++constexpr size_t kEmulatedSlots = 2;
+ constexpr uint64_t kSampleIntervalUs = 4000;
+ 
+ // ControlMode as an int, read on every sample; -1 until Config.toml has been read.
+@@ -44,6 +49,74 @@ uint64_t NowUs() {
+     return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+ }
+ 
++// New Blood's second player: the game controller that is theirs, or null. The mouse and the keyboard
++// are the first player's, so the first controller is the second player's; when the first player plays
++// with the mouse and a controller, the second player's is the second controller.
++SDL_Gamepad* SecondPlayerGamepad() {
++    if (!TraumaCenterDisc::NewBlood()) {
++        return nullptr;
++    }
++    int count = 0;
++    SDL_JoystickID* ids = SDL_GetGamepads(&count);
++    if (ids == nullptr) {
++        return nullptr;
++    }
++    int skip = CurrentControlMode() == ControlMode::MouseController ? 1 : 0;
++    SDL_Gamepad* found = nullptr;
++    for (int i = 0; i < count && found == nullptr; ++i) {
++        SDL_Gamepad* gamepad = SDL_GetGamepadFromID(ids[i]); // only those the runtime has opened
++        if (gamepad != nullptr && skip-- == 0) {
++            found = gamepad;
++        }
++    }
++    SDL_free(ids);
++    return found;
++}
++
++// What the keyboard alone does on a port whose controller is the second player's.
++PADStatus ReadKeyboardPort(u32 port) {
++    PADStatus status{};
++    const bool* keys = SDL_GetKeyboardState(nullptr);
++    u32 count = 0;
++    if (const PADKeyButtonBinding* buttons = PADGetKeyButtonBindings(port, &count)) {
++        for (u32 i = 0; i < count; ++i) {
++            const int code = buttons[i].scancode;
++            if (code > 0 && code < SDL_SCANCODE_COUNT && keys[code]) {
++                status.button |= buttons[i].padButton;
++            }
++        }
++    }
++    count = 0;
++    int x = 0, y = 0, subX = 0, subY = 0;
++    if (const PADKeyAxisBinding* axes = PADGetKeyAxisBindings(port, &count)) {
++        for (u32 i = 0; i < count; ++i) {
++            const int code = axes[i].scancode;
++            if (code <= 0 || code >= SDL_SCANCODE_COUNT || !keys[code]) {
++                continue;
++            }
++            switch (axes[i].padAxis) {
++            case PAD_AXIS_LEFT_X_POS: x += 127; break;
++            case PAD_AXIS_LEFT_X_NEG: x -= 127; break;
++            case PAD_AXIS_LEFT_Y_POS: y += 127; break;
++            case PAD_AXIS_LEFT_Y_NEG: y -= 127; break;
++            case PAD_AXIS_RIGHT_X_POS: subX += 127; break;
++            case PAD_AXIS_RIGHT_X_NEG: subX -= 127; break;
++            case PAD_AXIS_RIGHT_Y_POS: subY += 127; break;
++            case PAD_AXIS_RIGHT_Y_NEG: subY -= 127; break;
++            case PAD_AXIS_TRIGGER_L: status.triggerLeft = 255; break;
++            case PAD_AXIS_TRIGGER_R: status.triggerRight = 255; break;
++            default: break;
++            }
++        }
++    }
++    const auto axis = [](int value) { return static_cast<s8>(std::clamp(value, -127, 127)); };
++    status.stickX = axis(x);
++    status.stickY = axis(y);
++    status.substickX = axis(subX);
++    status.substickY = axis(subY);
++    return status;
++}
++
+ // Every connected pad together, as one: the buttons of all of them, and the stick pushed the furthest.
+ // The keyboard plays on port 0 and a controller gets whatever port the system gave it (a PlayStation
+ // controller often lands on the second), but the game has one Wii Remote: whichever the player
+@@ -65,6 +138,14 @@ GameCubePad ReadGameCubePads() {
+             y = newY;
+         }
+     };
++    if (SDL_Gamepad* second = SecondPlayerGamepad()) {
++        for (u32 port = 0; port < PAD_CHANMAX; ++port) {
++            const s32 index = PADGetIndexForPort(port);
++            if (index >= 0 && PADGetSDLGamepadForIndex(static_cast<u32>(index)) == second) {
++                statuses[port] = ReadKeyboardPort(port);
++            }
++        }
++    }
+     for (const PADStatus& status : statuses) {
+         if (status.err != PAD_ERR_NONE) {
+             continue;
+@@ -101,7 +182,7 @@ constexpr float kRingOuter = 80.0f;
+ constexpr uint64_t kMinimumPushUs = 150000;
+ 
+ bool IsRunning() {
+-    return TraumaCenterDisc::Running();
++    return TraumaCenterDisc::AnyGame();
+ }
+ 
+ // The game's 4:3 picture fills the window's height and is centered, with black bars at the sides,
+@@ -109,8 +190,10 @@ bool IsRunning() {
+ // Graphics, Drawn scenes). Window coordinates to that picture's 640x480; false when the mouse is on a
+ // bar.
+ bool ToGamePicture(float x, float y, int width, int height, float& gameX, float& gameY) {
+-    float pictureWidth = std::min(static_cast<float>(width), height * kGameWidth / kGameHeight);
+-    float pictureHeight = pictureWidth * kGameHeight / kGameWidth;
++    // New Blood's 640x480 picture is shown as 16:9, the way a wide TV does.
++    const float shape = TraumaCenterDisc::NewBlood() ? 16.0f / 9.0f : kGameWidth / kGameHeight;
++    float pictureWidth = std::min(static_cast<float>(width), height * shape);
++    float pictureHeight = pictureWidth / shape;
+     switch (AuroraGetFrameShape()) {
+     case AURORA_WIDE_SHAPE_ZOOM:  // as wide as the window; its top and bottom are cut
+         pictureWidth = std::max(static_cast<float>(width), height * kGameWidth / kGameHeight);
+@@ -132,10 +215,22 @@ bool ToGamePicture(float x, float y, int width, int height, float& gameX, float&
+ 
+ // The stick direction for a click on the ring, snapped to the nearest of eight; false off the ring.
+ bool RingDirection(float gameX, float gameY, float& stickX, float& stickY) {
+-    const float dx = gameX - kRingCenterX;
+-    const float dy = kRingCenterY - gameY; // the stick's Y points up, the picture's down
++    float dx = gameX - kRingCenterX;
++    float dy = kRingCenterY - gameY; // the stick's Y points up, the picture's down
++    float inner = kRingInner;
++    float outer = kRingOuter;
++    if (TraumaCenterDisc::NewBlood()) {
++        // New Blood's ring is smaller, and round once its 640x480 picture is shown 16:9: center at
++        // (104, 357), tools about 33 units away across and 44 down. The first player's stays there
++        // with two players.
++        constexpr float kAcrossPerDown = (4.0f / 3.0f) / (16.0f / 9.0f);
++        dx = gameX - 104.0f;
++        dy = (357.0f - gameY) * kAcrossPerDown;
++        inner = 13.0f;
++        outer = 46.0f;
++    }
+     const float distance = std::sqrt(dx * dx + dy * dy);
+-    if (distance < kRingInner || distance > kRingOuter) {
++    if (distance < inner || distance > outer) {
+         return false;
+     }
+     constexpr float kEighth = 3.14159265f / 4.0f;
+@@ -195,8 +290,12 @@ float ReadGuestFloat(uint32_t address) {
+ // divided by those two numbers.
+ //
+ // Dónde debe apuntar el control para que el juego dibuje su puntero justo debajo del mouse.
+-void AimAtPicture(float gameX, float gameY, EmulatedInput& input) {
+-    const uint32_t kPointerScreen = TraumaCenterDisc::Address(0x80282B58u, 0x8038D508u);
++void AimAtPicture(float gameX, float gameY, EmulatedInput& input, size_t slot = kEmulatedSlot) {
++    // New Blood keeps the three numbers once for each remote, 0x2C bytes apart (its two functions are
++    // 0x801689A8 and 0x80168AD0).
++    const uint32_t kPointerScreen = TraumaCenterDisc::NewBlood()
++                                        ? 0x8051D458u + static_cast<uint32_t>(slot) * 0x2Cu
++                                        : TraumaCenterDisc::Address(0x80282B58u, 0x8038D508u);
+     constexpr float kKpadPerGivenX = 1.3035f;
+     constexpr float kKpadPerGivenY = 0.9764f;
+     float scale = ReadGuestFloat(kPointerScreen);
+@@ -207,6 +306,16 @@ void AimAtPicture(float gameX, float gameY, EmulatedInput& input) {
+     const float offsetY = ReadGuestFloat(kPointerScreen + 8u);
+     const float kpadX = ((gameX - offsetX) * 2.0f - kGameWidth) / scale;
+     const float kpadY = ((gameY - offsetY) * 2.0f - kGameHeight) / scale;
++    if (TraumaCenterDisc::NewBlood()) {
++        // New Blood tells KPAD its sensor bar's lights are closer together, and its rest point is not
++        // the middle: KPAD = given * scale + offset, measured on its title screen at seven points
++        // (error under 0.005). Both are set once, when the game starts.
++        constexpr float kPerGivenX = 1.7699f, kOffsetX = -0.1401f;
++        constexpr float kPerGivenY = 1.3291f, kOffsetY = 0.5604f;
++        input.pointerX = (kpadX - kOffsetX) / kPerGivenX;
++        input.pointerY = (kpadY - kOffsetY) / kPerGivenY;
++        return;
++    }
+     input.pointerX = kpadX / kKpadPerGivenX;
+     input.pointerY = kpadY / kKpadPerGivenY;
+ }
+@@ -430,6 +539,7 @@ float TwistKeys() {
+ 
+ } // namespace TraumaCenterMouse
+ 
++
+ EmulatedInput ReadControls() {
+     if (InputBindings::InputBlocked()) {
+         // The settings overlay owns the controls: the remote is at rest.
+@@ -532,6 +642,82 @@ EmulatedInput ReadControls() {
+     return input;
+ }
+ 
++// The second player's controls, all on one game controller: the right stick moves the pointer, the
++// left stick is the Nunchuk's and picks tools, the right trigger is A and B together (it presses and
++// grabs), the left trigger B, the left shoulder Z, the right shoulder C, the bottom button A, the right
++// one B, Start + and Back -. Z and B held together are the Healing Touch, so the left shoulder with the
++// left trigger.
++EmulatedInput ReadSecondPlayer(SDL_Gamepad* gamepad) {
++    static float s_x = 320.0f;
++    static float s_y = 240.0f;
++    static uint64_t s_lastUs = 0;
++    const uint64_t now = NowUs();
++    const float seconds = s_lastUs == 0 ? 0.0f : std::min(static_cast<float>(now - s_lastUs) / 1e6f, 0.05f);
++    s_lastUs = now;
++    EmulatedInput input;
++    if (gamepad == nullptr || InputBindings::InputBlocked()) {
++        return input;
++    }
++    // A stick's direction and how far it is pushed past its dead zone, 0..1.
++    const auto stick = [gamepad](SDL_GamepadAxis axisX, SDL_GamepadAxis axisY, float& x, float& y) {
++        constexpr float kDeadZone = 0.18f;
++        x = SDL_GetGamepadAxis(gamepad, axisX) / 32767.0f;
++        y = SDL_GetGamepadAxis(gamepad, axisY) / 32767.0f;
++        const float length = std::sqrt(x * x + y * y);
++        if (length <= kDeadZone) {
++            x = y = 0.0f;
++            return 0.0f;
++        }
++        const float pushed = std::min((length - kDeadZone) / (1.0f - kDeadZone), 1.0f);
++        x = x / length * pushed;
++        y = y / length * pushed;
++        return pushed;
++    };
++    // The pointer: slow near the middle of the stick to aim, across the picture in under a second
++    // when pushed all the way.
++    constexpr float kFullSpeed = 760.0f;
++    float x = 0.0f;
++    float y = 0.0f;
++    const float pushed = stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, x, y);
++    // The 640x480 picture is shown 16:9: the same speed on the screen both ways.
++    constexpr float kDownPerAcross = (16.0f / 9.0f) / (4.0f / 3.0f);
++    s_x = std::clamp(s_x + x * pushed * kFullSpeed * seconds, 0.0f, 639.0f);
++    s_y = std::clamp(s_y + y * pushed * kFullSpeed * kDownPerAcross * seconds, 0.0f, 479.0f);
++    input.pointerValid = true;
++    TraumaCenterMouse::AimAtPicture(s_x, s_y, input, kSecondSlot);
++
++    stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, x, y);
++    input.stickX = x;
++    input.stickY = -y;
++    const auto button = [&](SDL_GamepadButton from, uint16_t to) {
++        if (SDL_GetGamepadButton(gamepad, from)) input.buttons |= to;
++    };
++    button(SDL_GAMEPAD_BUTTON_SOUTH, RemoteButton::kA);
++    button(SDL_GAMEPAD_BUTTON_EAST, RemoteButton::kB);
++    button(SDL_GAMEPAD_BUTTON_WEST, RemoteButton::kOne);
++    button(SDL_GAMEPAD_BUTTON_NORTH, RemoteButton::kTwo);
++    button(SDL_GAMEPAD_BUTTON_START, RemoteButton::kPlus);
++    button(SDL_GAMEPAD_BUTTON_BACK, RemoteButton::kMinus);
++    button(SDL_GAMEPAD_BUTTON_DPAD_UP, RemoteButton::kUp);
++    button(SDL_GAMEPAD_BUTTON_DPAD_DOWN, RemoteButton::kDown);
++    button(SDL_GAMEPAD_BUTTON_DPAD_LEFT, RemoteButton::kLeft);
++    button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RemoteButton::kRight);
++    constexpr Sint16 kTriggerHeld = 10000;
++    if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > kTriggerHeld) {
++        input.buttons |= RemoteButton::kA | RemoteButton::kB;
++    }
++    if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > kTriggerHeld) {
++        input.buttons |= RemoteButton::kB;
++    }
++    input.z = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
++    input.c = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
++    return input;
++}
++
++bool SecondPlayerReady() {
++    return SecondPlayerGamepad() != nullptr;
++}
++
+ class Host final : public RemoteHost {
+ public:
+     explicit Host(RemoteHost& real) : m_real(real) {}
+@@ -546,12 +732,18 @@ public:
+         }
+         // Like a real remote: it asks to connect once at start, and again after the game let it go
+         // when a button is pressed.
+-        if (!m_woken) {
+-            m_woken = true;
++        if (!m_players[slot].woken && slot == kSecondSlot) {
++            // The second player joins by pressing a button, as on a Wii: New Blood turns a second
++            // remote away until the two-player mode is chosen.
++            m_players[slot].woken = true;
++            m_players[slot].releasedByGame = true;
++        }
++        if (!m_players[slot].woken) {
++            m_players[slot].woken = true;
+             return true;
+         }
+-        if (m_releasedByGame && Sample().buttons != 0) {
+-            m_releasedByGame = false;
++        if (m_players[slot].releasedByGame && Sample(slot).buttons != 0) {
++            m_players[slot].releasedByGame = false;
+             return true;
+         }
+         return false;
+@@ -562,8 +754,8 @@ public:
+             return m_real.PopInputReport(slot, report);
+         }
+         const uint64_t now = NowUs();
+-        m_remote.SetInput(Sample(now));
+-        return m_remote.PopInputReport(report, now);
++        m_players[slot].remote.SetInput(Sample(slot, now));
++        return m_players[slot].remote.PopInputReport(report, now);
+     }
+ 
+     void SendOutputReport(size_t slot, const uint8_t* report, size_t size) override {
+@@ -571,15 +763,15 @@ public:
+             m_real.SendOutputReport(slot, report, size);
+             return;
+         }
+-        const uint8_t mode = m_remote.ReportingMode();
+-        const bool camera = m_remote.IrCameraOn();
+-        m_remote.HandleOutputReport(report, size);
++        const uint8_t mode = m_players[slot].remote.ReportingMode();
++        const bool camera = m_players[slot].remote.IrCameraOn();
++        m_players[slot].remote.HandleOutputReport(report, size);
+         // What the game asks of the remote says whether it reads the pointer at all: only the modes with
+         // IR bytes (0x33, 0x36, 0x37, 0x3E/0x3F) carry it, and only with the camera on.
+-        if (m_remote.ReportingMode() != mode || m_remote.IrCameraOn() != camera) {
++        if (m_players[slot].remote.ReportingMode() != mode || m_players[slot].remote.IrCameraOn() != camera) {
+             RT_LOG(RT_TAG_HLE) << "Emulated Wii Remote: the game asks for report 0x" << std::hex
+-                               << static_cast<int>(m_remote.ReportingMode()) << std::dec << ", IR camera "
+-                               << (m_remote.IrCameraOn() ? "on" : "off") << std::endl;
++                               << static_cast<int>(m_players[slot].remote.ReportingMode()) << std::dec << ", IR camera "
++                               << (m_players[slot].remote.IrCameraOn() ? "on" : "off") << std::endl;
+         }
+     }
+ 
+@@ -588,12 +780,13 @@ public:
+             m_real.OnLinkStateChanged(slot, state);
+             return;
+         }
+-        if (state == LinkState::Ready && m_link != LinkState::Ready) {
+-            m_remote.Reset();
++        if (state == LinkState::Ready && m_players[slot].link != LinkState::Ready) {
++            m_players[slot].remote.Reset();
+             RT_LOG(RT_TAG_HLE) << "Emulated Wii Remote with Nunchuk connected to the game "
+-                                  "(GameCube pad mapping and mouse)" << std::endl;
++                               << (slot == kSecondSlot ? "(the second player's controller)"
++                                                       : "(GameCube pad mapping and mouse)") << std::endl;
+         }
+-        m_link = state;
++        m_players[slot].link = state;
+     }
+ 
+     void OnGuestDisconnect(size_t slot) override {
+@@ -601,7 +794,7 @@ public:
+             m_real.OnGuestDisconnect(slot);
+             return;
+         }
+-        m_releasedByGame = true;
++        m_players[slot].releasedByGame = true;
+     }
+ 
+     void OnGuestInquiry(bool active) override {
+@@ -617,28 +810,37 @@ public:
+ private:
+     // The first slot is emulated for a foreign game while no real remote is attached there, and stays
+     // emulated while its connection is up, so a remote that arrives meanwhile waits for the next one.
++    // The second one the same, while the second player has a controller (New Blood only); when it is
++    // unplugged the remote stays, at rest, and plays again when it is back.
+     bool Emulates(size_t slot) const {
+-        if (slot != kEmulatedSlot || !GuestRegion::IsForeignGame()) {
++        if (slot >= kEmulatedSlots || !GuestRegion::IsForeignGame()) {
+             return false;
+         }
+-        return m_link != LinkState::Down || !m_real.IsAttached(slot);
++        if (m_players[slot].link != LinkState::Down) {
++            return true;
++        }
++        return !m_real.IsAttached(slot) && (slot == kEmulatedSlot || SecondPlayerReady());
+     }
+ 
+-    const EmulatedInput& Sample(uint64_t now = NowUs()) {
+-        if (now - m_sampledUs >= kSampleIntervalUs) {
+-            m_input = ReadControls();
+-            m_sampledUs = now;
++    const EmulatedInput& Sample(size_t slot, uint64_t now = NowUs()) {
++        if (now - m_players[slot].sampledUs >= kSampleIntervalUs) {
++            m_players[slot].input = slot == kSecondSlot ? ReadSecondPlayer(SecondPlayerGamepad()) : ReadControls();
++            m_players[slot].sampledUs = now;
+         }
+-        return m_input;
++        return m_players[slot].input;
+     }
+ 
+     RemoteHost& m_real;
+-    EmulatedRemote m_remote;
+-    EmulatedInput m_input;
+-    uint64_t m_sampledUs = 0;
+-    LinkState m_link = LinkState::Down;
+-    bool m_woken = false;
+-    bool m_releasedByGame = false;
++    // One emulated remote and what it needs to remember.
++    struct Player {
++        EmulatedRemote remote;
++        EmulatedInput input;
++        uint64_t sampledUs = 0;
++        LinkState link = LinkState::Down;
++        bool woken = false;
++        bool releasedByGame = false;
++    };
++    std::array<Player, kEmulatedSlots> m_players;
+ };
+ 
+ } // namespace
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+new file mode 100644
+index 0000000..2b6a9cf
+--- /dev/null
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -0,0 +1,256 @@
++// Trauma Center: New Blood, European disc (RK2P01): the conveniences of the Second Opinion mods, each
++// with a switch in F10 > Mods and a line in Config.toml [mods]. All start off, so the game starts like
++// the original:
++//   new_blood_skip_startup_screens = true    the warnings and the logos go by at once
++//   new_blood_skip_opening = true            the opening movie does too (waiting at the title still
++//                                            plays it)
++//   new_blood_skip_story_first_time = true   the game's question to skip the story also comes for an
++//                                            episode not played yet
++//   new_blood_hold_to_skip_text = true       the fast text lasts while − is held; in the original each
++//                                            press turns it on or off
++//   new_blood_read_on = true                 in the story and the briefing the next line follows by
++//                                            itself once there was time to read the one shown
++//
++// Where the game does these:
++//   - The title is a list of steps (0x80400438). Step 1 (0x80112FF8) waits for the pictures and opens
++//     the first warning; 2 to 0xA are the warnings and the logos, 0xB (0x80113980) and 0xC the movie,
++//     and 0x12 the title itself.
++//   - The episode screen's step 8 (0x8018BDF8) goes on to step 0xF for an episode played before, whose
++//     panel offers the operation without its story, and to step 0xC, a plain yes or no, for a new one.
++//   - The text is MsgCalc (0x8017962C), once a frame. Bit 1 of 0x80603688 is the game's fast text and
++//     bit 0 forbids it (its questions). The windows are 32 of 0x64 bytes from 0x8051D884: +8 is 3
++//     while one shows, +0x48 its lines, and +0x60 is 1 once every letter is out and it waits for A.
++//
++// Las comodidades de los mods de Second Opinion para New Blood: pasar las pantallas del principio y la
++// película, saltar la historia la primera vez, texto rápido con − apretado y leer sin hacer clic.
++
++#include "guest_abi/cpu_context.h"
++#include "guest_abi/dispatch.h"
++#include "guest_function_imports.h"
++#include "hle_stubs.h"
++#include "game_mods.h"
++#include "memory.h"
++#include "new_blood_mods.h"
++#include "runtime_config.h"
++#include "trauma_center_disc.h"
++
++#include <imgui.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++
++namespace NewBloodComfort {
++namespace {
++
++struct Switch {
++    const char* key;
++    const char* label;
++    const char* note;
++    std::atomic_bool on;
++    Switch(const char* k, const char* l, const char* n)
++        : key(k), label(l), note(n), on(RuntimeConfigFile::ModSetting(k, false)) {}
++    explicit operator bool() const { return on.load(std::memory_order_relaxed); }
++};
++
++Switch g_skipScreens{"new_blood_skip_startup_screens", "Skip the start-up screens",
++                     "The warnings and the logos go by at once."};
++Switch g_skipOpening{"new_blood_skip_opening", "Skip the opening movie",
++                     "Waiting at the title still plays it."};
++Switch g_askSkipStory{"new_blood_skip_story_first_time", "Offer to skip the story the first time too",
++                      "The game only does it for episodes already played."};
++Switch g_holdText{"new_blood_hold_to_skip_text", "Hold - to skip text",
++                  "In the original each press of - turns the fast text on or off."};
++Switch g_readOn{"new_blood_read_on", "Read without clicking",
++                "In the story the next line follows by itself after a moment."};
++
++void Draw(Switch& option) {
++    bool on = static_cast<bool>(option);
++    if (ImGui::Checkbox(option.label, &on)) {
++        option.on.store(on, std::memory_order_relaxed);
++        RuntimeConfigFile::SetModEnabled(option.key, on);
++    }
++    ImGui::TextDisabled("%s", option.note);
++}
++
++void DrawSettings() {
++    NewBloodQuickStart::DrawSettings();
++    ImGui::SeparatorText("Start-up");
++    Draw(g_skipScreens);
++    Draw(g_skipOpening);
++    ImGui::SeparatorText("Story");
++    Draw(g_askSkipStory);
++    Draw(g_holdText);
++    Draw(g_readOn);
++}
++
++bool Available() { return TraumaCenterDisc::NewBlood(); }
++
++const bool kSettingsPanel =
++    (GameMods::RegisterSettingsPanel({"Trauma Center: New Blood", Available, DrawSettings}), true);
++
++constexpr uint32_t kTextFlags = 0x80603688u;
++constexpr uint32_t kTextForbidden = 1u;
++constexpr uint32_t kTextFast = 2u;
++constexpr uint32_t kTextChanged = 4u;
++constexpr uint32_t kButtonsHeld = 0x8051B2B8u;
++constexpr uint32_t kButtonsPressed = 0x8051B2BCu;
++constexpr uint32_t kButtonA = 0x0800u;
++constexpr uint32_t kButtonMinus = 0x1000u;
++constexpr uint32_t kFirstWindow = 0x8051D884u;
++constexpr uint32_t kWindowSize = 0x64u;
++constexpr uint32_t kWindows = 32;
++
++bool IsPointer(uint32_t at) { return at >= 0x80000000u && at < 0x94000000u; }
++
++// Whether an episode is at its story or its briefing (never the operation, where A is the tools).
++bool InStory(CpuContext* ctx) {
++    constexpr uint32_t kFindTask = 0x8016A7ECu;
++    constexpr uint32_t kStageName = 0x803B00DAu; // "stgProc"
++    constexpr uint32_t kPartOperation = 2;
++    if (Memory::Read32(kStageName) != 0x73746750u) {
++        return false;
++    }
++    ctx->gpr[3] = kStageName;
++    InvokeIndirectCpu(kFindTask, ctx);
++    const uint32_t task = ctx->gpr[3];
++    if (!IsPointer(task)) {
++        return false;
++    }
++    const uint32_t stage = Memory::Read32(task + 0x38u);
++    const uint32_t entry = IsPointer(stage) ? Memory::Read32(stage + 0x14u) : 0;
++    if (!IsPointer(entry)) {
++        return false;
++    }
++    const uint32_t part = Memory::Read32(stage + 0x18u);
++    const uint32_t parts = Memory::Read32(entry + 4);
++    return part < Memory::Read32(entry + 8) && IsPointer(parts) &&
++           Memory::Read32(parts + part * 8) < kPartOperation;
++}
++
++// How many letters a window shows.
++int Letters(uint32_t window) {
++    int letters = 0;
++    int lines = 0;
++    for (uint32_t line = Memory::Read32(window + 0x48u); IsPointer(line) && lines < 16;
++         line = Memory::Read32(line + 0x18u), ++lines) {
++        const uint32_t text = Memory::Read32(line + 8);
++        if (!IsPointer(text)) {
++            continue;
++        }
++        for (uint32_t letter = Memory::Read32(text + 0x1Cu); IsPointer(letter) && letters < 400;
++             letter = Memory::Read32(letter + 0x18u)) {
++            ++letters;
++        }
++    }
++    return letters;
++}
++
++// Counts the frames a whole line has been waiting for A; true on the frame it has been read.
++bool LineRead(CpuContext* ctx) {
++    static uint32_t s_window = 0;
++    static uint32_t s_page = 0;
++    static int s_frames = 0;
++    uint32_t window = 0;
++    for (uint32_t i = 0; i < kWindows && window == 0; ++i) {
++        const uint32_t at = kFirstWindow + i * kWindowSize;
++        if (Memory::Read32(at + 0x54u) != 0 && Memory::Read32(at + 8) == 3 && Memory::Read32(at + 0x60u) == 1) {
++            window = at;
++        }
++    }
++    const uint32_t page = window != 0 ? Memory::Read32(window + 0x1Cu) : 0;
++    if (window == 0 || window != s_window || page != s_page) {
++        s_window = window;
++        s_page = page;
++        s_frames = 0;
++        return false;
++    }
++    // Three quarters of a second and then some 20 letters a second.
++    constexpr int kLeast = 45;
++    constexpr int kPerLetter = 3;
++    if (++s_frames < kLeast + Letters(window) * kPerLetter || !InStory(ctx)) {
++        return false;
++    }
++    s_frames = 0;
++    return true;
++}
++
++} // namespace
++
++// The title's step 1: once the pictures are there, on to the movie or to the title itself.
++void RunFirstScreen(CpuContext* ctx) {
++    GuestFunctions::BaseTranslation(0x80112FF8u)(ctx);
++    constexpr uint32_t kStepWarning = 2;
++    constexpr uint32_t kStepMovie = 0xBu;
++    if (g_skipScreens && ctx->gpr[3] == kStepWarning) {
++        ctx->gpr[3] = kStepMovie;
++    }
++}
++
++// The title's step 0xB, which starts the movie; the first time it can go on to the title.
++void RunMovieStart(CpuContext* ctx) {
++    static bool s_past = false;
++    const uint32_t screen = ctx->gpr[3];
++    if (s_past || !g_skipOpening) {
++        s_past = true;
++        GuestFunctions::BaseTranslation(0x80113980u)(ctx);
++        return;
++    }
++    s_past = true;
++    Memory::Write32(screen + 8, 0);
++    ctx->gpr[3] = 1;
++    InvokeIndirectCpu(0x80153A44u, ctx); // as at the movie's end
++    ctx->gpr[3] = 0x12u;
++}
++
++// The answer of the episode screen's step 8.
++void AfterEpisodeChoice(CpuContext* ctx) {
++    constexpr uint32_t kStepYesOrNo = 0xCu;
++    constexpr uint32_t kStepPanel = 0xFu;
++    if (g_askSkipStory && ctx->gpr[3] == kStepYesOrNo) {
++        ctx->gpr[3] = kStepPanel;
++    }
++}
++
++void RunMessages(CpuContext* ctx) {
++    static bool s_holding = false;
++    const uint32_t task = ctx->gpr[3];
++    const uint32_t pressed = Memory::Read32(kButtonsPressed);
++    const bool readOn = g_readOn && (Memory::Read32(kTextFlags) & (kTextForbidden | kTextFast)) == 0 && LineRead(ctx);
++    if (readOn) {
++        Memory::Write32(kButtonsPressed, pressed | kButtonA);
++    }
++    ctx->gpr[3] = task;
++    GuestFunctions::BaseTranslation(0x8017962Cu)(ctx);
++    if (readOn) {
++        Memory::Write32(kButtonsPressed, pressed);
++    }
++    const uint32_t flags = Memory::Read32(kTextFlags);
++    const bool hold =
++        g_holdText && (Memory::Read32(kButtonsHeld) & kButtonMinus) != 0 && (flags & kTextForbidden) == 0;
++    if (hold && (flags & kTextFast) == 0) {
++        Memory::Write32(kTextFlags, flags | kTextFast | kTextChanged);
++    } else if (!hold && s_holding && (flags & kTextFast) != 0) {
++        Memory::Write32(kTextFlags, (flags & ~kTextFast) | kTextChanged);
++    }
++    s_holding = hold;
++}
++
++} // namespace NewBloodComfort
++
++extern "C" void NewBloodTitleFirstScreen(CpuContext* ctx) { NewBloodComfort::RunFirstScreen(ctx); }
++FOREIGN_GAME_WRAPPER(RK2P01, 80112FF8, NewBloodTitleFirstScreen);
++
++extern "C" void NewBloodTitleMovieStart(CpuContext* ctx) { NewBloodComfort::RunMovieStart(ctx); }
++FOREIGN_GAME_WRAPPER(RK2P01, 80113980, NewBloodTitleMovieStart);
++
++extern "C" void NewBloodEpisodeChoice(CpuContext* ctx) {
++    if (!NewBloodQuickStart::RunEpisodeChoice(ctx)) {
++        GuestFunctions::BaseTranslation(0x8018BDF8u)(ctx);
++        NewBloodComfort::AfterEpisodeChoice(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8018BDF8, NewBloodEpisodeChoice);
++
++extern "C" void NewBloodMessages(CpuContext* ctx) { NewBloodComfort::RunMessages(ctx); }
++FOREIGN_GAME_WRAPPER(RK2P01, 8017962C, NewBloodMessages);
+diff --git a/runtime/src/hle/game_mods/new_blood_mods.h b/runtime/src/hle/game_mods/new_blood_mods.h
+new file mode 100644
+index 0000000..1e703bb
+--- /dev/null
++++ b/runtime/src/hle/game_mods/new_blood_mods.h
+@@ -0,0 +1,14 @@
++// The New Blood mods that share a panel in F10 > Mods and the game's hooks (new_blood_*.cpp).
++#pragma once
++
++#include "guest_abi/cpu_context.h"
++
++#include <cstdint>
++
++namespace NewBloodQuickStart {
++void DrawSettings();
++bool RunTitle(CpuContext* ctx);
++bool RunEpisodeSetUp(CpuContext* ctx);
++bool RunEpisodeChoice(CpuContext* ctx);
++void RunStartEpisode(uint32_t function, CpuContext* ctx);
++} // namespace NewBloodQuickStart
+diff --git a/runtime/src/hle/game_mods/new_blood_quick_start.cpp b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+new file mode 100644
+index 0000000..87384a1
+--- /dev/null
++++ b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+@@ -0,0 +1,521 @@
++// Trauma Center: New Blood, European disc (RK2P01): "Quick start". Picks an operation in F10 > Mods and
++// opens it straight away, with the save already loaded; it can also do so every time the game starts.
++// Off at first. Config.toml [mods]:
++//   new_blood_quick_start = true          go straight to the operation when the game starts
++//   new_blood_quick_chapter = 1           the chapter (8: X Missions, 11: Challenge Mode)
++//   new_blood_quick_episode = 1           and the episode in it
++//   new_blood_quick_save = 0              the save file, 1 to 4; 0: the one played the longest
++//   new_blood_quick_difficulty = 0        1 easy, 2 normal, 3 hard; 0: the save's own
++//   new_blood_quick_surgeon = 0           1 Markus, 2 Valerie; 0: the game asks
++//   new_blood_quick_players = 1           2: together, each with their own Wii Remote
++//   new_blood_quick_briefing = true       show the briefing before the operation
++// The numbers take a decimal point too (1.0): a plain 1 or 0 is read as well.
++//
++// How it goes, all of it with the game's own functions:
++//   - "ttlTitleCalc" (0x801166F4, its work area at the task's +0x38) is the title: at step 1 it checks
++//     the save file and at step 2 it opens the warnings, the logos and the menu. At step 2 this file
++//     reads the save (0x8016797C, as the load screen 0x800EEA10 does), copies the chosen file over the
++//     game's progress and hands over to 0x80116654 with -1, what the title does after "Load".
++//   - The episode screen is a list of steps (0x80483BE4: the step's function and the next one). Step 3
++//     (0x8018B7C0) sets the screen up; for a new game it chooses the first episode and goes straight to
++//     step 0x12, which starts it (0x801004C8). Here the same is done with the chosen episode.
++//   - An episode is a list of parts (0x80404978 > the episode, 0x10 bytes > +4 the parts, 8 bytes each):
++//     0 story, 1 briefing, 2 operation, 6 choosing the surgeon. The part being played is at +0x18 of
++//     the episode's work area; the developers' stage menu, still on the disc (0x800FF844), starts at a
++//     later part by writing it, and so does this. Flag 0x90B is the game's "skip the story", so what
++//     comes after the operation is skipped as well; the game clears it when the episode ends.
++//
++// Inicio rápido: se elige una operación en F10 > Mods y se abre directo, con la partida ya cargada. Usa
++// las funciones del propio juego: la carga de partida, el paso que empieza un episodio y el número de
++// parte que escribe el menú de pruebas de los desarrolladores.
++
++#include "guest_abi/cpu_context.h"
++#include "guest_abi/dispatch.h"
++#include "guest_function_imports.h"
++#include "hle_stubs.h"
++#include "memory.h"
++#include "new_blood_mods.h"
++#include "runtime_config.h"
++#include "runtime_log.h"
++#include "trauma_center_disc.h"
++
++#include <imgui.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <initializer_list>
++#include <string>
++
++namespace NewBloodQuickStart {
++namespace {
++
++constexpr const char* kOnKey = "new_blood_quick_start";
++constexpr const char* kChapterKey = "new_blood_quick_chapter";
++constexpr const char* kEpisodeKey = "new_blood_quick_episode";
++constexpr const char* kSaveKey = "new_blood_quick_save";
++constexpr const char* kDifficultyKey = "new_blood_quick_difficulty";
++constexpr const char* kSurgeonKey = "new_blood_quick_surgeon";
++constexpr const char* kPlayersKey = "new_blood_quick_players";
++constexpr const char* kBriefingKey = "new_blood_quick_briefing";
++
++// A number from [mods]: written as 1 or 0 the settings may keep it only as on or off.
++int Setting(const char* key, int fallback, int least, int most) {
++    const double missing = -1000.0;
++    double value = RuntimeConfigFile::ModNumber(key, missing);
++    if (value == missing) {
++        value = fallback;
++    }
++    return std::clamp(static_cast<int>(value), least, most);
++}
++
++constexpr int kSaveFiles = 4;
++std::atomic_bool g_atStart{RuntimeConfigFile::ModSetting(kOnKey, false)};
++std::atomic_int g_chapter{Setting(kChapterKey, 1, 1, 11)};
++std::atomic_int g_episode{Setting(kEpisodeKey, 1, 1, 9)};
++std::atomic_int g_save{Setting(kSaveKey, 0, 0, kSaveFiles)};
++std::atomic_int g_difficulty{Setting(kDifficultyKey, 0, 0, 3)};
++std::atomic_int g_surgeon{Setting(kSurgeonKey, 0, 0, 2)};
++std::atomic_int g_players{Setting(kPlayersKey, 1, 1, 2)};
++std::atomic_bool g_briefing{RuntimeConfigFile::ModSetting(kBriefingKey, false)};
++
++// An operation has been asked for and not started yet.
++std::atomic_bool g_asked{RuntimeConfigFile::ModSetting(kOnKey, false)};
++
++// ---------------------------------------------------------------- the game's episodes
++constexpr uint32_t kChapters = 0x80404978u;     // 8 bytes each: its episodes, how many
++constexpr uint32_t kChapterCount = 12;
++constexpr uint32_t kEpisodeSize = 0x10u;        // +4 its parts, +8 how many
++constexpr uint32_t kListed = 0x80483FD0u;       // the episode screen's list, 0x1C bytes each:
++constexpr uint32_t kListedSize = 0x1Cu;         // +4 the chapter, +8 the episode
++constexpr uint32_t kListedCount = 0x806014C4u;
++constexpr uint32_t kTitles = 0x80482348u;       // the titles, by language and chapter
++constexpr uint32_t kPartBriefing = 1;
++constexpr uint32_t kPartOperation = 2;
++constexpr uint32_t kPartSurgeon = 6;
++
++struct Episode {
++    int chapter;
++    int episode;
++};
++
++Episode Listed(uint32_t index) {
++    const uint32_t at = kListed + index * kListedSize;
++    return {static_cast<int>(Memory::Read32(at + 4)), static_cast<int>(Memory::Read32(at + 8))};
++}
++
++uint32_t ListedCount() {
++    return std::min<uint32_t>(Memory::Read32(kListedCount), 64);
++}
++
++// Where the episode screen lists it, or -1.
++int IndexOf(int chapter, int episode) {
++    for (uint32_t i = 0; i < ListedCount(); ++i) {
++        const Episode at = Listed(i);
++        if (at.chapter == chapter && at.episode == episode) {
++            return static_cast<int>(i);
++        }
++    }
++    return -1;
++}
++
++// The first part of that kind in an episode, or -1.
++int FindPart(int chapter, int episode, uint32_t kind) {
++    if (chapter < 0 || chapter >= static_cast<int>(kChapterCount) || episode < 1 ||
++        episode > static_cast<int>(Memory::Read32(kChapters + chapter * 8 + 4))) {
++        return -1;
++    }
++    const uint32_t at = Memory::Read32(kChapters + chapter * 8) + (episode - 1) * kEpisodeSize;
++    const uint32_t parts = Memory::Read32(at + 4);
++    const uint32_t count = Memory::Read32(at + 8);
++    for (uint32_t i = 0; i < count && i < 16; ++i) {
++        if (Memory::Read32(parts + i * 8) == kind) {
++            return static_cast<int>(i);
++        }
++    }
++    return -1;
++}
++
++bool HasOperation(int chapter, int episode) {
++    return chapter > 0 && FindPart(chapter, episode, kPartOperation) >= 0;
++}
++
++int FirstPart(int chapter, int episode) {
++    int part = -1;
++    if (g_briefing.load(std::memory_order_relaxed)) {
++        part = FindPart(chapter, episode, kPartBriefing);
++    }
++    if (part < 0 && g_surgeon.load(std::memory_order_relaxed) == 0) {
++        part = FindPart(chapter, episode, kPartSurgeon);
++    }
++    return part >= 0 ? part : FindPart(chapter, episode, kPartOperation);
++}
++
++// A title as the game shows it (0: the chapter's), from Latin-1 to UTF-8. The disc's Japanese ones are
++// in another encoding, so English stands in for them.
++std::string Title(int chapter, int episode) {
++    constexpr uint32_t kEnglish = 0x250u;
++    const uint32_t names = Memory::Read32(kTitles + kEnglish + chapter * 4);
++    if (names < 0x80000000u || names >= 0x81800000u) {
++        return {};
++    }
++    uint32_t at = Memory::Read32(names + episode * 4);
++    std::string text;
++    for (int i = 0; at >= 0x80000000u && at < 0x81800000u && i < 60; ++i, ++at) {
++        const uint8_t c = Memory::Read8(at);
++        if (c == 0) {
++            break;
++        }
++        if (c < 0x80) {
++            text.push_back(static_cast<char>(c));
++        } else {
++            text.push_back(static_cast<char>(0xC0 | (c >> 6)));
++            text.push_back(static_cast<char>(0x80 | (c & 0x3F)));
++        }
++    }
++    return text;
++}
++
++std::string Label(int chapter, int episode) {
++    char number[24];
++    if (chapter <= 7) {
++        std::snprintf(number, sizeof number, "%d-%d  ", chapter, episode);
++        return number + Title(chapter, episode);
++    }
++    return Title(chapter, episode);
++}
++
++// ---------------------------------------------------------------- calling the game
++uint32_t Call(uint32_t function, CpuContext* ctx, std::initializer_list<uint32_t> arguments) {
++    uint32_t reg = 3;
++    for (const uint32_t argument : arguments) {
++        ctx->gpr[reg++] = argument;
++    }
++    InvokeIndirectCpu(function, ctx);
++    return ctx->gpr[3];
++}
++
++constexpr uint32_t kProgress = 0x80603180u;     // the game's progress, as kept in the save
++constexpr uint32_t kProgressSize = 0x80603184u; // 0x8BA0
++constexpr uint32_t kSaveExists = 0x80600F98u;
++constexpr uint32_t kSaveChosen = 0x80600F9Cu;
++constexpr uint32_t kSaveName = 0x803AD2D0u;     // "save.dat"
++constexpr uint32_t kProgressUsed = 0x08u;       // in the progress: 1 once saved
++constexpr uint32_t kProgressPlayed = 0x4044u;   // frames played
++constexpr uint32_t kReadFile = 0x8016797Cu;     // r3 the name, r4 where it says how it went
++constexpr uint32_t kReadState = 0x80167BE0u;    // 1: still reading
++constexpr uint32_t kReadData = 0x10Cu;          // in that: what was read,
++constexpr uint32_t kReadLength = 0x110u;        // how long it is
++constexpr uint32_t kReadError = 0x124u;         // and 0 if it went well
++constexpr uint32_t kReadSize = 0x200u;          // more than the load screen gives it
++constexpr uint32_t kAllocate = 0x8015CAA0u;
++constexpr uint32_t kFree = 0x8015CB1Cu;
++constexpr uint32_t kClear = 0x8000443Cu;        // memset
++constexpr uint32_t kCopy = 0x80004338u;         // memcpy
++constexpr uint32_t kSetPlayers = 0x8015A088u;   // 0: one, 1: two
++constexpr uint32_t kSetDifficulty = 0x8015A070u;
++constexpr uint32_t kSetFlag = 0x8015516Cu;
++constexpr uint32_t kSkipStory = 0x90Bu;
++constexpr uint32_t kSurgeonChosen = 0x8060325Cu;
++
++uint32_t s_read = 0; // the reading going on, or 0 (game thread only)
++
++// The save file to load out of what was read, or -1.
++int ChooseSave(uint32_t data, uint32_t length) {
++    const uint32_t size = Memory::Read32(kProgressSize);
++    const auto used = [&](int file) {
++        return (file + 1) * size <= length && Memory::Read32(data + file * size + kProgressUsed) != 0;
++    };
++    const int wanted = g_save.load(std::memory_order_relaxed);
++    if (wanted > 0) {
++        return used(wanted - 1) ? wanted - 1 : -1;
++    }
++    int best = -1;
++    uint32_t longest = 0;
++    for (int file = 0; file < kSaveFiles; ++file) {
++        if (!used(file)) {
++            continue;
++        }
++        const uint32_t played = Memory::Read32(data + file * size + kProgressPlayed);
++        if (best < 0 || played > longest) {
++            best = file;
++            longest = played;
++        }
++    }
++    return best;
++}
++
++// Reads the save over the game's progress. False while it is still reading.
++bool LoadSave(CpuContext* ctx) {
++    if (s_read == 0) {
++        if (Memory::Read32(kSaveExists) == 0) {
++            RT_LOG(RT_TAG_MOD) << "Quick start: no save yet, starting with a new one" << std::endl;
++            return true;
++        }
++        s_read = Call(kAllocate, ctx, {kReadSize});
++        if (s_read == 0) {
++            return true;
++        }
++        Call(kClear, ctx, {s_read, 0, kReadSize});
++        Call(kReadFile, ctx, {kSaveName, s_read});
++        return false;
++    }
++    if (Call(kReadState, ctx, {}) == 1) {
++        return false;
++    }
++    const uint32_t data = Memory::Read32(s_read + kReadData);
++    if (Memory::Read32(s_read + kReadError) == 0 && data != 0) {
++        const int file = ChooseSave(data, Memory::Read32(s_read + kReadLength));
++        if (file >= 0) {
++            const uint32_t size = Memory::Read32(kProgressSize);
++            Call(kCopy, ctx, {Memory::Read32(kProgress), data + file * size, size});
++            Call(kSetPlayers, ctx, {0});
++            Memory::Write32(kSaveChosen, static_cast<uint32_t>(file));
++            RT_LOG(RT_TAG_MOD) << "Quick start: save file " << file + 1 << " loaded" << std::endl;
++        } else {
++            RT_LOG(RT_TAG_MOD) << "Quick start: that save file is empty, starting with a new one" << std::endl;
++        }
++    } else {
++        RT_LOG(RT_TAG_MOD) << "Quick start: the save could not be read" << std::endl;
++    }
++    if (data != 0) {
++        Call(kFree, ctx, {data});
++    }
++    Call(kFree, ctx, {s_read});
++    s_read = 0;
++    return true;
++}
++
++// The difficulty and the players chosen, once the save is in place.
++void ApplyChoices(CpuContext* ctx) {
++    const int difficulty = g_difficulty.load(std::memory_order_relaxed);
++    if (difficulty > 0) {
++        Call(kSetDifficulty, ctx, {1u << (difficulty - 1)});
++    }
++    Call(kSetPlayers, ctx, {static_cast<uint32_t>(g_players.load(std::memory_order_relaxed) - 1)});
++}
++
++// Whether there is an operation to start, and which. An episode that is not there is forgotten.
++int AskedIndex() {
++    if (!g_asked.load(std::memory_order_relaxed)) {
++        return -1;
++    }
++    const int chapter = g_chapter.load(std::memory_order_relaxed);
++    const int episode = g_episode.load(std::memory_order_relaxed);
++    const int index = HasOperation(chapter, episode) ? IndexOf(chapter, episode) : -1;
++    if (index < 0) {
++        RT_LOG(RT_TAG_MOD) << "Quick start: there is no operation " << chapter << "-" << episode << std::endl;
++        g_asked.store(false, std::memory_order_relaxed);
++    }
++    return index;
++}
++
++void SaveNumber(const char* key, std::atomic_int& value, int now) {
++    value.store(now, std::memory_order_relaxed);
++    // With the decimals it stays a number, not on or off.
++    char text[16];
++    std::snprintf(text, sizeof text, "%d.0", now);
++    RuntimeConfigFile::WriteSetting("mods", key, text);
++}
++
++void SaveSwitch(const char* key, std::atomic_bool& value, bool on) {
++    value.store(on, std::memory_order_relaxed);
++    RuntimeConfigFile::WriteSetting("mods", key, on ? "true" : "false");
++}
++
++void Choice(const char* label, const char* key, std::atomic_int& value, const char* const* names, int count,
++            int first = 0) {
++    const int current = value.load(std::memory_order_relaxed) - first;
++    if (ImGui::BeginCombo(label, names[current])) {
++        for (int i = 0; i < count; ++i) {
++            if (ImGui::Selectable(names[i], i == current)) {
++                SaveNumber(key, value, i + first);
++            }
++        }
++        ImGui::EndCombo();
++    }
++}
++
++} // namespace
++
++void DrawSettings() {
++    const int chapter = g_chapter.load(std::memory_order_relaxed);
++    const int episode = g_episode.load(std::memory_order_relaxed);
++    ImGui::SeparatorText("Quick start");
++    if (ImGui::BeginCombo("Operation", Label(chapter, episode).c_str(), ImGuiComboFlags_HeightLarge)) {
++        for (int c = 1; c < static_cast<int>(kChapterCount); ++c) {
++            const int count = static_cast<int>(std::min<uint32_t>(Memory::Read32(kChapters + c * 8 + 4), 16));
++            bool titled = false;
++            for (int e = 1; e <= count; ++e) {
++                if (!HasOperation(c, e) || IndexOf(c, e) < 0) {
++                    continue;
++                }
++                if (!titled) {
++                    titled = true;
++                    char text[32];
++                    std::snprintf(text, sizeof text, "Chapter %d", c);
++                    ImGui::SeparatorText(c <= 7 ? text : Title(c, 0).c_str());
++                }
++                ImGui::PushID(c * 100 + e);
++                if (ImGui::Selectable(Label(c, e).c_str(), c == chapter && e == episode)) {
++                    SaveNumber(kChapterKey, g_chapter, c);
++                    SaveNumber(kEpisodeKey, g_episode, e);
++                }
++                ImGui::PopID();
++            }
++        }
++        ImGui::EndCombo();
++    }
++    static const char* const kSaves[] = {"The one played the longest", "File 1", "File 2", "File 3", "File 4"};
++    static const char* const kDifficulties[] = {"The save's", "Easy", "Normal", "Hard"};
++    static const char* const kSurgeons[] = {"Ask in the game", "Markus", "Valerie"};
++    Choice("Save", kSaveKey, g_save, kSaves, 5);
++    Choice("Difficulty", kDifficultyKey, g_difficulty, kDifficulties, 4);
++    Choice("Surgeon", kSurgeonKey, g_surgeon, kSurgeons, 3);
++    static const char* const kPlayers[] = {"One", "Two"};
++    Choice("Players", kPlayersKey, g_players, kPlayers, 2, 1);
++    bool briefing = g_briefing.load(std::memory_order_relaxed);
++    if (ImGui::Checkbox("Show the briefing first", &briefing)) {
++        SaveSwitch(kBriefingKey, g_briefing, briefing);
++    }
++    bool atStart = g_atStart.load(std::memory_order_relaxed);
++    if (ImGui::Checkbox("Go straight to it when the game starts", &atStart)) {
++        SaveSwitch(kOnKey, g_atStart, atStart);
++    }
++    if (g_asked.load(std::memory_order_relaxed)) {
++        if (ImGui::Button("Cancel")) {
++            g_asked.store(false, std::memory_order_relaxed);
++        }
++        ImGui::SameLine();
++        ImGui::TextDisabled("It opens as soon as the title menu or the episode screen shows.");
++    } else if (ImGui::Button("Open it now")) {
++        g_asked.store(true, std::memory_order_relaxed);
++    }
++    ImGui::TextDisabled("Finishing it counts as in the normal game; saving is still up to you.");
++}
++
++// The title. While an operation is asked for, its step 2 loads the save instead of opening the logos
++// and the menu, and goes on to the episode screen.
++bool RunTitle(CpuContext* ctx) {
++    constexpr uint32_t kTaskWork = 0x38u;
++    constexpr uint32_t kStepOpenTitle = 2;
++    constexpr uint32_t kStepTitle = 4;
++    constexpr uint32_t kMenuAnswer = 0x14u;
++    constexpr uint32_t kMenuStep = 0x18u;
++    constexpr uint32_t kMenuWaiting = 0x14u;
++    constexpr uint32_t kMenuDone = 0x11u;
++    constexpr uint32_t kFadeMusic = 0x80103650u;
++    constexpr uint32_t kGoToStep = 0x801B57B4u;
++    constexpr uint32_t kGoToEpisodes = 0x80116654u;
++    const uint32_t work = Memory::Read32(ctx->gpr[3] + kTaskWork);
++    const uint32_t step = Memory::Read32(work);
++    if ((step != kStepOpenTitle && step != kStepTitle) || (s_read == 0 && AskedIndex() < 0)) {
++        return false;
++    }
++    if (step == kStepTitle) {
++        // The menu is open: once the save is in, it is told that "Load" went well.
++        const uint32_t task = Memory::Read32(work + 4);
++        const uint32_t screen = task != 0 ? Memory::Read32(task + kTaskWork) : 0;
++        const uint32_t menu = screen != 0 ? Memory::Read32(screen + kMenuStep + 4) : 0;
++        if ((s_read == 0 && menu != kMenuWaiting) || screen == 0) {
++            return false;
++        }
++        const uint32_t self = ctx->gpr[3];
++        if (LoadSave(ctx)) {
++            Memory::Write32(screen + kMenuAnswer, 0xFFFFFFFFu);
++            Call(kFadeMusic, ctx, {0x1Eu});
++            Call(kGoToStep, ctx, {screen + kMenuStep, kMenuDone});
++        }
++        ctx->gpr[3] = self;
++        return false;
++    }
++    if (!LoadSave(ctx)) {
++        ctx->gpr[3] = 0;
++        return true;
++    }
++    Memory::Write32(work + 8, 0xFFFFFFFFu); // what the menu answers after "Load"
++    ctx->gpr[3] = kGoToEpisodes;
++    return true;
++}
++
++// The episode screen's step 3, once the title has let it go on: the start of a new game, with the chosen
++// episode in place of the first.
++bool RunEpisodeSetUp(CpuContext* ctx) {
++    constexpr uint32_t kFlags = 0x2Cu;
++    constexpr uint32_t kStepStart = 0x12u;
++    const uint32_t screen = ctx->gpr[3];
++    if ((Memory::Read32(screen + kFlags) & 7u) == 0 || (Memory::Read32(screen + kFlags) & 4u) != 0) {
++        return false;
++    }
++    const int index = AskedIndex();
++    if (index < 0) {
++        return false;
++    }
++    ApplyChoices(ctx);
++    Call(0x8018B54Cu, ctx, {screen});                                 // sets the screen up
++    Call(0x8018A490u, ctx, {screen, static_cast<uint32_t>(index), 1, 1}); // chooses the episode
++    ctx->gpr[3] = kStepStart;
++    return true;
++}
++
++// The episode screen waiting for a choice (step 8): "Open it now" does what "yes" does there.
++bool RunEpisodeChoice(CpuContext* ctx) {
++    constexpr uint32_t kStepStart = 0x12u;
++    const uint32_t screen = ctx->gpr[3];
++    const int index = AskedIndex();
++    if (index < 0) {
++        return false;
++    }
++    ApplyChoices(ctx);
++    Call(0x8018A490u, ctx, {screen, static_cast<uint32_t>(index), 1, 1});
++    ctx->gpr[3] = kStepStart;
++    return true;
++}
++
++// Starting an episode (r3 the chapter, r4 the episode; answers its task): from the chosen part on.
++void RunStartEpisode(uint32_t function, CpuContext* ctx) {
++    const int chapter = static_cast<int>(ctx->gpr[3]);
++    const int episode = static_cast<int>(ctx->gpr[4]);
++    GuestFunctions::BaseTranslation(function)(ctx);
++    if (!g_asked.load(std::memory_order_relaxed) || chapter != g_chapter.load(std::memory_order_relaxed) ||
++        episode != g_episode.load(std::memory_order_relaxed)) {
++        return;
++    }
++    g_asked.store(false, std::memory_order_relaxed);
++    const uint32_t task = ctx->gpr[3];
++    const int part = FirstPart(chapter, episode);
++    if (task == 0 || part < 0) {
++        return;
++    }
++    constexpr uint32_t kPartNow = 0x18u;
++    Memory::Write32(Memory::Read32(task + 0x38u) + kPartNow, static_cast<uint32_t>(part));
++    const int surgeon = g_surgeon.load(std::memory_order_relaxed);
++    if (surgeon > 0) {
++        Memory::Write32(kSurgeonChosen, static_cast<uint32_t>(surgeon - 1));
++    }
++    Call(kSetFlag, ctx, {kSkipStory});
++    ctx->gpr[3] = task;
++    RT_LOG(RT_TAG_MOD) << "Quick start: " << chapter << "-" << episode << " from part " << part << std::endl;
++}
++
++} // namespace NewBloodQuickStart
++
++extern "C" void NewBloodTitleCalc(CpuContext* ctx) {
++    if (!NewBloodQuickStart::RunTitle(ctx)) {
++        GuestFunctions::BaseTranslation(0x801166F4u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801166F4, NewBloodTitleCalc);
++
++extern "C" void NewBloodEpisodeSetUp(CpuContext* ctx) {
++    if (!NewBloodQuickStart::RunEpisodeSetUp(ctx)) {
++        GuestFunctions::BaseTranslation(0x8018B7C0u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8018B7C0, NewBloodEpisodeSetUp);
++
++extern "C" void NewBloodStartEpisode(CpuContext* ctx) {
++    NewBloodQuickStart::RunStartEpisode(0x801004C8u, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801004C8, NewBloodStartEpisode);
+diff --git a/runtime/src/hle/game_mods/new_blood_waits.cpp b/runtime/src/hle/game_mods/new_blood_waits.cpp
+new file mode 100644
+index 0000000..58a5fa1
+--- /dev/null
++++ b/runtime/src/hle/game_mods/new_blood_waits.cpp
+@@ -0,0 +1,245 @@
++// Trauma Center: New Blood, European disc (RK2P01): places where the game waits by spinning, made to
++// wait for the next retrace instead. The same engine as Second Opinion, so the same waits; why they
++// freeze the game is explained in trauma_center_waits.cpp. Each native below does what the game's own
++// code does, with a VIWaitForRetrace where the game spun.
++//
++// Trauma Center: New Blood, disco europeo: lugares donde el juego espera dando vueltas; aquí esperan
++// el siguiente retrace. El porqué está explicado en trauma_center_waits.cpp.
++
++#include "guest_abi/cpu_context.h"
++#include "guest_abi/dispatch.h"
++#include "guest_function_imports.h"
++#include "hle_stubs.h"
++#include "memory.h"
++#include "runtime_log.h"
++
++#include <cstdint>
++#include <initializer_list>
++#include <string>
++
++namespace NewBloodWaits {
++namespace {
++
++// Calls a function of the game with up to four arguments and gives back r3.
++uint32_t Call(uint32_t function, CpuContext* ctx, std::initializer_list<uint32_t> arguments) {
++    uint32_t reg = 3;
++    for (const uint32_t argument : arguments) {
++        ctx->gpr[reg++] = argument;
++    }
++    InvokeIndirectCpu(function, ctx);
++    return ctx->gpr[3];
++}
++
++void WaitForRetrace(CpuContext* ctx) {
++    InvokeIndirectCpu(0x801D7FA8u, ctx); // VIWaitForRetrace
++}
++
++std::string GuestText(uint32_t address) {
++    std::string text;
++    for (uint32_t i = 0; address != 0 && i < 127; ++i) {
++        const char c = static_cast<char>(Memory::Read8(address + i));
++        if (c == 0) {
++            break;
++        }
++        text.push_back(c);
++    }
++    return text;
++}
++
++// ---------------------------------------------------------------- the sound loading thread
++//
++// Checks one sound slot forever and never blocks. When the slot's record (+0x38) asks for a load
++// (+0x48 == 1), nw4r's SoundArchivePlayer loads the group (its number at +9), and once that answers 1
++// the record's state (+0xA) and the group's state byte become 2 and the request is cleared.
++constexpr uint32_t kSoundSlot = 0x80602FD4u;    // -0x5A8C(r13)
++constexpr uint32_t kGroupStates = 0x80602FA8u;  // -0x5AB8(r13), a byte per group
++constexpr uint32_t kArchivePlayers = 0x804F4B00u; // 0xE8 bytes per group
++constexpr uint32_t kSoundHeaps = 0x804F4EB0u;     // 0x2C bytes per group
++constexpr uint32_t kLoadGroup = 0x8030C738u;
++constexpr uint8_t kStateLoaded = 2;
++
++void CheckSoundLoad(CpuContext* ctx) {
++    const uint32_t sound = Memory::Read32(kSoundSlot);
++    if (sound == 0) {
++        return;
++    }
++    const uint32_t record = Memory::Read32(sound + 0x38u);
++    if (Memory::Read8(record + 0x48u) != 1) {
++        return;
++    }
++    const uint32_t group = Memory::Read8(record + 0x09u);
++    if (Call(kLoadGroup, ctx, {kArchivePlayers + group * 0xE8u, 0, kSoundHeaps + group * 0x2Cu, 0}) != 1) {
++        return;
++    }
++    Memory::Write8(record + 0x0Au, kStateLoaded);
++    Memory::Write8(kGroupStates + Memory::Read8(record + 0x09u), kStateLoaded);
++    Memory::Write8(record + 0x48u, 0);
++}
++
++// ---------------------------------------------------------------- loading a file and waiting for it
++//
++// cadFile.cpp, line 0x242. The name is first turned into the path on the disc (an allocated copy).
++constexpr uint32_t kDiscPath = 0x80154C48u;
++constexpr uint32_t kCadFileName = 0x803B4690u; // "cadFile.cpp"
++constexpr uint32_t kNoteSourceLine = 0x801186BCu;
++constexpr uint32_t kAllocate = 0x8015CAA0u;
++constexpr uint32_t kFree = 0x8015CB1Cu;
++constexpr uint32_t kFindLoaded = 0x8002BD48u;
++constexpr uint32_t kStartLoad = 0x80154F9Cu;
++
++constexpr uint32_t kBluetoothStatus = 0x80551268u; // the byte WUDGetStatus reads
++constexpr int32_t kBluetoothReady = 3;
++
++int32_t BluetoothStatus() {
++    return static_cast<int8_t>(Memory::Read8(kBluetoothStatus));
++}
++
++// Where the loops `while (WPADGetStatus() != 3) {}` come back to: KPADInit's and the game's three.
++bool IsBluetoothWait(uint32_t returnAddress) {
++    return returnAddress == 0x801ECE98u || returnAddress == 0x80102788u || returnAddress == 0x80103D80u ||
++           returnAddress == 0x80167F98u;
++}
++
++} // namespace
++} // namespace NewBloodWaits
++
++// The sound loading thread's entry. It never returns, like the original.
++extern "C" void NewBloodSoundThreadLoop(CpuContext* ctx) {
++    using namespace NewBloodWaits;
++    for (;;) {
++        CheckSoundLoad(ctx);
++        WaitForRetrace(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80101624, NewBloodSoundThreadLoop);
++
++// Load a file (r3 its name, r5 passed along) and wait for it; the size goes to *r4 when r4 is not 0.
++extern "C" void NewBloodLoadFile(CpuContext* ctx) {
++    using namespace NewBloodWaits;
++    const uint32_t name = ctx->gpr[3];
++    const uint32_t sizeOut = ctx->gpr[4];
++    const uint32_t extra = ctx->gpr[5];
++
++    const uint32_t path = Call(kDiscPath, ctx, {name});
++    Call(kNoteSourceLine, ctx, {kCadFileName, 0x242u});
++    uint32_t request = Call(kAllocate, ctx, {0x50u});
++    uint32_t data = Call(kFindLoaded, ctx, {path, request + 0x40u, extra});
++    Memory::Write32(request + 0x4Cu, data);
++    if (data == 0) {
++        // Like the game, the block allocated above is not freed on this path.
++        request = Call(kStartLoad, ctx, {path, extra});
++        if (request == 0) {
++            // The game would read address 0 here and crash; say which file is missing instead.
++            RT_LOG(RT_TAG_MOD) << "New Blood: file not on the disc: " << GuestText(name) << std::endl;
++            ctx->gpr[3] = 0;
++            return; // the start already freed the path
++        }
++        while ((Memory::Read32(request) & 1u) == 0) {
++            WaitForRetrace(ctx);
++        }
++        data = Memory::Read32(request + 0x4Cu);
++    }
++    if (sizeOut != 0) {
++        Memory::Write32(sizeOut, Memory::Read32(request + 0x40u));
++    }
++    Call(kFree, ctx, {path});
++    Call(kFree, ctx, {request});
++    ctx->gpr[3] = data;
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80154E14, NewBloodLoadFile);
++
++// WPADGetStatus (a jump to WUDGetStatus): the same status byte, but a loop that waits for the
++// Bluetooth waits one retrace each time round, so it can answer. Others get the status at once.
++extern "C" void NewBloodWPADGetStatus(CpuContext* ctx) {
++    using namespace NewBloodWaits;
++    const uint32_t returnAddress = ctx->lr;
++    int32_t status = BluetoothStatus();
++    if (status != kBluetoothReady && IsBluetoothWait(returnAddress)) {
++        WaitForRetrace(ctx);
++        status = BluetoothStatus();
++    }
++    ctx->lr = returnAddress;
++    ctx->gpr[3] = static_cast<uint32_t>(status);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801EF3F8, NewBloodWPADGetStatus);
++
++// PPCMfhid2: THPVideoDecode refuses to decode without the locked-cache bit (trauma_center_waits.cpp).
++extern "C" void NewBloodPPCMfhid2(CpuContext* ctx) {
++    constexpr uint32_t kLockedCacheEnabled = 0x10000000u;
++    ctx->gpr[3] = ctx->hid2 | kLockedCacheEnabled;
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801B87CC, NewBloodPPCMfhid2);
++
++// VIGetScanMode reads the video registers, which nothing emulates. Always progressive (2): together
++// with VIGetTvFormat it picks the game's own 480p mode when the console is set to EURGB60.
++extern "C" void NewBloodVIGetScanMode(CpuContext* ctx) {
++    constexpr uint32_t kProgressive = 2;
++    ctx->gpr[3] = kProgressive;
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801D9258, NewBloodVIGetScanMode);
++
++// ---------------------------------------------------------------- the end of a frame
++//
++// The game queues up to five frames. Before each frame's copy to the TV it puts a GPU breakpoint, and
++// when the GPU gets there (0x80150F60) it is held until the TV has moved off the buffer the copy goes
++// to; the retrace callback (0x80151168) moves the TV on once the GPU's draw sync token says the last
++// copy is done. Here a graphics call is carried out as it is made and there is no GPU to hold, so the
++// end of the frame waits for that same moment itself, then copies. The queue stays empty, and the
++// frame's beginning (0x801513BC), which waits for a place in it, goes straight on.
++namespace NewBloodWaits {
++namespace {
++constexpr uint32_t kDrawBuffer = 0x8060314Cu;   // the buffer the next copy goes to
++constexpr uint32_t kShownBuffer = 0x80603150u;  // the one the TV shows
++constexpr uint32_t kFirstBuffer = 0x80603144u;
++constexpr uint32_t kSecondBuffer = 0x80603148u;
++constexpr uint32_t kNextToken = 0x806010C4u;    // 16 bits: the token the next copy gets
++constexpr uint32_t kShownToken = 0x80603158u;   // 16 bits: the token of the copy the TV shows
++
++uint32_t OtherBuffer(uint32_t buffer) {
++    const uint32_t first = Memory::Read32(kFirstBuffer);
++    return buffer == first ? Memory::Read32(kSecondBuffer) : first;
++}
++} // namespace
++} // namespace NewBloodWaits
++
++extern "C" void NewBloodEndFrame(CpuContext* ctx) {
++    using namespace NewBloodWaits;
++    Call(0x801E366Cu, ctx, {}); // GXFlush
++    while (Memory::Read32(kDrawBuffer) == Memory::Read32(kShownBuffer)) {
++        WaitForRetrace(ctx);
++    }
++    const uint32_t buffer = Memory::Read32(kDrawBuffer);
++    const uint16_t token = Memory::Read16(kNextToken);
++    Call(0x801E3A14u, ctx, {token});     // GXSetDrawSync
++    Call(0x801E4C0Cu, ctx, {buffer, 1}); // GXCopyDisp, and clear
++    Call(0x801E366Cu, ctx, {});          // GXFlush
++    Memory::Write16(kNextToken, static_cast<uint16_t>(token + 1));
++    Memory::Write32(kDrawBuffer, OtherBuffer(buffer));
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80151444, NewBloodEndFrame);
++
++// The retrace callback: the token the GPU would answer is the last copy's.
++extern "C" void NewBloodPreRetrace(CpuContext* ctx) {
++    using namespace NewBloodWaits;
++    const uint16_t copied = static_cast<uint16_t>(Memory::Read16(kNextToken) - 1);
++    if (copied != static_cast<uint16_t>(Memory::Read16(kShownToken) + 1)) {
++        return;
++    }
++    Memory::Write16(kShownToken, copied);
++    const uint32_t buffer = OtherBuffer(Memory::Read32(kShownBuffer));
++    Memory::Write32(kShownBuffer, buffer);
++    Call(0x801D9074u, ctx, {buffer}); // VISetNextFrameBuffer
++    Call(0x801D8F60u, ctx, {});       // VIFlush
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80151168, NewBloodPreRetrace);
++
++// Setting up the video keeps, at 0x80603130, whether the TV is wide: 0 makes the game draw for 4:3 and
++// put bars over the top and bottom. On a European console it only looks at the console's setting when
++// the TV format is EURGB60 (5), and WiiCompiled reports PAL (1); the rest of the setup is the same for
++// both, so only that answer is put right.
++extern "C" void NewBloodSetUpVideo(CpuContext* ctx) {
++    constexpr uint32_t kTvIsWide = 0x80603130u;
++    GuestFunctions::BaseTranslation(0x80151564u)(ctx);
++    Memory::Write8(kTvIsWide, 1);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80151564, NewBloodSetUpVideo);
+diff --git a/runtime/src/hle/game_mods/trauma_center_operation.cpp b/runtime/src/hle/game_mods/trauma_center_operation.cpp
+index d876a21..594c81b 100644
+--- a/runtime/src/hle/game_mods/trauma_center_operation.cpp
++++ b/runtime/src/hle/game_mods/trauma_center_operation.cpp
+@@ -125,3 +125,19 @@ extern "C" void TraumaCenterEuropeOperationFailed(CpuContext* ctx) {
+     TraumaCenterOperation::AskingRan(0x8009C3BCu, ctx);
+ }
+ FOREIGN_GAME_WRAPPER(RKDP01, 8009C3BC, TraumaCenterEuropeOperationFailed);
++
++// Trauma Center: New Blood, European disc: the same three tasks, under the same names.
++extern "C" void NewBloodToolPointer(CpuContext* ctx) {
++    TraumaCenterOperation::InterfaceRan(0x801B4014u, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801B4014, NewBloodToolPointer);
++
++extern "C" void NewBloodDialog(CpuContext* ctx) {
++    TraumaCenterOperation::AskingRan(0x801436DCu, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801436DC, NewBloodDialog);
++
++extern "C" void NewBloodOperationFailed(CpuContext* ctx) {
++    TraumaCenterOperation::AskingRan(0x8013EF28u, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8013EF28, NewBloodOperationFailed);
+diff --git a/runtime/src/hle/gx/gx_fatal_stubs.cpp b/runtime/src/hle/gx/gx_fatal_stubs.cpp
+index 42e9b83..e582de9 100644
+--- a/runtime/src/hle/gx/gx_fatal_stubs.cpp
++++ b/runtime/src/hle/gx/gx_fatal_stubs.cpp
+@@ -34,7 +34,7 @@ GX_FATAL_STUB(8016b49c, "__GX__DefaultTexRegionCallback_8016b49c") PPC_NATIVE_OV
+ GX_FATAL_STUB(8016b590, "__GX__DefaultTlutRegionCallback_8016b590") PPC_NATIVE_OVERRIDE_VOID(8016b590, gx_stub_8016b590, (CpuContext* ctx), (ctx));
+ GX_FATAL_STUB(8016b5b4, "__GX__Shutdown_8016b5b4") PPC_NATIVE_OVERRIDE_VOID(8016b5b4, gx_stub_8016b5b4, (CpuContext* ctx), (ctx));
+ GX_FATAL_STUB(8016c668, "GX__CPInterruptHandler_8016c668") PPC_NATIVE_OVERRIDE_VOID(8016c668, gx_stub_8016c668, (CpuContext* ctx), (ctx));
+-GX_FATAL_STUB(8016d054, "GX__SetBreakPtCallback_8016d054") PPC_NATIVE_OVERRIDE_VOID(8016d054, gx_stub_8016d054, (CpuContext* ctx), (ctx));
++// moved to gx_stubs.cpp: GX__SetBreakPtCallback_8016d054
+ GX_FATAL_STUB(8016d098, "GX__EnableBreakPt_8016d098") PPC_NATIVE_OVERRIDE_VOID(8016d098, gx_stub_8016d098, (CpuContext* ctx), (ctx));
+ GX_FATAL_STUB(8016d138, "GX__DisableBreakPt_8016d138") PPC_NATIVE_OVERRIDE_VOID(8016d138, gx_stub_8016d138, (CpuContext* ctx), (ctx));
+ GX_FATAL_STUB(8016d1fc, "__GX__CleanGPFifo_8016d1fc") PPC_NATIVE_OVERRIDE_VOID(8016d1fc, gx_stub_8016d1fc, (CpuContext* ctx), (ctx));
+diff --git a/runtime/src/hle/gx/gx_stubs.cpp b/runtime/src/hle/gx/gx_stubs.cpp
+index 9220ffc..20c87da 100644
+--- a/runtime/src/hle/gx/gx_stubs.cpp
++++ b/runtime/src/hle/gx/gx_stubs.cpp
+@@ -42,6 +42,16 @@ extern "C" void GX__SetDrawSync_8016ed08(uint32_t token) {
+ extern "C" void GX__SetDrawSync_8016e9fc(uint32_t token) { GX__SetDrawSync_8016ed08(token); }
+ PPC_NATIVE_OVERRIDE_VOID(8016e9fc, GX__SetDrawSync_8016e9fc, (uint32_t token), (token));
+ 
++// Only keeps the callback and answers the one before it, as the SDK does. Nothing calls it: no GPU
++// FIFO runs here, and setting a breakpoint (GXEnableBreakPt) is still a fatal stub.
++extern "C" uint32_t GX__SetBreakPtCallback_8016d054(uint32_t callback) {
++    static uint32_t s_callback = 0;
++    const uint32_t before = s_callback;
++    s_callback = callback;
++    return before;
++}
++PPC_NATIVE_OVERRIDE(8016d054, GX__SetBreakPtCallback_8016d054, uint32_t, (uint32_t callback), (callback));
++
+ extern "C" void GX__FinishInterruptHandler_8016ed94() {
+     try {
+         uint32_t gd = Memory::Read32(kGXDataPtrAddr);
+diff --git a/runtime/src/hle/sc.cpp b/runtime/src/hle/sc.cpp
+index f23fb01..f7f42f3 100644
+--- a/runtime/src/hle/sc.cpp
++++ b/runtime/src/hle/sc.cpp
+@@ -54,6 +54,10 @@ PPC_NATIVE_OVERRIDE(801B0220, SCCheckStatus_HLE, uint32_t, (), ());
+ // Returns: 0 = 4:3, 1 = 16:9
+ extern "C" uint32_t SCGetAspectRatio_HLE()
+ {
++    // Trauma Center: New Blood draws for 16:9 itself, and only puts bars over the same picture in 4:3.
++    if (GuestRegion::ForeignGameAddress("RK2P01", 1u) != 0) {
++        return 1u;
++    }
+     return RuntimeConfigFile::WidescreenEnabled(!GuestRegion::IsForeignGame()) ? 1u : 0u;
+ }
+ 
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index c29a70f..495f5f3 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -139,6 +139,7 @@ static bool HasQualcommGpu() {
+ #include "runtime_log.h"
+ #include "runtime_product.h"
+ #include "recomp_mod_loader.h"
++#include "trauma_center_disc.h"
+ #include <aurora/aurora.h>
+ #include <aurora/gfx.h>
+ #include <dolphin/gx/GXAurora.h>
+@@ -1495,10 +1496,10 @@ int RuntimeMain(int argc, char** argv) {
+         auroraConfig.logCallback = &RuntimeAuroraLogCallback;
+         auroraConfig.logLevel = LOG_DEBUG;
+         RuntimeConfigFile::MigrateLegacyForceAspect();
+-        // Mario Kart Wii starts wide; another game starts as it was made, in 4:3.
++        // Mario Kart Wii and New Blood start wide; another game starts as it was made, in 4:3.
+         const bool configWidescreen = RuntimeConfigFile::WidescreenEnabled(!GuestRegion::IsForeignGame());
+         const bool forceAspect = RuntimeConfigFile::ForceAspectEnabled();
+-        auroraConfig.windowWidth = configWidescreen ? 854 : 640;
++        auroraConfig.windowWidth = configWidescreen || TraumaCenterDisc::NewBlood() ? 854 : 640;
+         auroraConfig.windowHeight = 480;
+         auroraConfig.windowWidth = RuntimeConfigFile::WindowWidth(auroraConfig.windowWidth);
+         auroraConfig.windowHeight = RuntimeConfigFile::WindowHeight(auroraConfig.windowHeight);
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index 43b2411..4bd351a 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -1161,7 +1161,16 @@ void DrawControlModeSetting() {
+     }
+     PushMenuTextWrap();
+     ImGui::TextDisabled("%s", kChoices[static_cast<size_t>(current)].help);
+-    ImGui::TextDisabled("The game's instructions follow the choice after a restart.");
++    if (TraumaCenterDisc::NewBlood()) {
++        ImGui::TextDisabled("%s", current == static_cast<int>(Bluetooth::ControlMode::MouseController)
++                                      ? "Two players: a second controller is the second player's."
++                                      : "Two players: a controller is the second player's.");
++        ImGui::TextDisabled("Its right stick moves the pointer and its left stick picks tools; right trigger "
++                            "grabs and presses, A is A, left trigger is B, left shoulder Z. Press A on it to "
++                            "join, then choose Co-Op.");
++    } else {
++        ImGui::TextDisabled("The game's instructions follow the choice after a restart.");
++    }
+     ImGui::PopTextWrapPos();
+     if (realRemotePlays) {
+         ImGui::EndDisabled();
+diff --git a/translator/src/Translator.Cli/TranslationProjectConfig.cs b/translator/src/Translator.Cli/TranslationProjectConfig.cs
+index 13ac4bd..b5adc12 100644
+--- a/translator/src/Translator.Cli/TranslationProjectConfig.cs
++++ b/translator/src/Translator.Cli/TranslationProjectConfig.cs
+@@ -415,7 +415,7 @@ internal sealed class TranslationProjectConfig
+         public string? Region { get; init; }
+         public string? BaseManifestFormat { get; init; }
+         public string? BaseManifestStem { get; init; }
+-        // Which foreign game column of the runtime this build uses: 1 (the default) or 2.
++        // Which foreign game column of the runtime this build uses: 1 (the default), 2 or 3.
+         public int? ForeignBuild { get; init; }
+     }
+ 
+diff --git a/translator/src/Translator.Core/GuestAddressTable.cs b/translator/src/Translator.Core/GuestAddressTable.cs
+index a20eeff..58e440e 100644
+--- a/translator/src/Translator.Core/GuestAddressTable.cs
++++ b/translator/src/Translator.Core/GuestAddressTable.cs
+@@ -15,6 +15,8 @@ public enum GuestRegion
+     // Another build of that game (its release for another region), with its own table,
+     // guest_abi/second_foreign_game_addresses.inc. A project asks for it with project.foreign_build: 2.
+     SecondForeignGame = 4,
++    // One more game of the same project, with guest_abi/third_foreign_game_addresses.inc; foreign_build: 3.
++    ThirdForeignGame = 5,
+ }
+ 
+ public static class GuestRegions
+@@ -35,13 +37,14 @@ public static class GuestRegions
+         {
+             null or 1 => GuestRegion.ForeignGame,
+             2 => GuestRegion.SecondForeignGame,
+-            _ => throw new InvalidDataException($"project.foreign_build must be 1 or 2, not {foreignBuild}."),
++            3 => GuestRegion.ThirdForeignGame,
++            _ => throw new InvalidDataException($"project.foreign_build must be 1, 2 or 3, not {foreignBuild}."),
+         },
+     };
+ 
+     /// <summary>Whether a region is a foreign game's, whose natives already name its own addresses.</summary>
+     public static bool IsForeign(this GuestRegion region) =>
+-        region is GuestRegion.ForeignGame or GuestRegion.SecondForeignGame;
++        region is GuestRegion.ForeignGame or GuestRegion.SecondForeignGame or GuestRegion.ThirdForeignGame;
+ }
+ 
+ /// <summary>
