@@ -1,0 +1,15 @@
+# Trauma Center: New Blood (Europe), RK2P01: where it keeps what WiiCompiled's native SC (the console's settings) looks for
+# at Mario Kart Wii's addresses.
+# Dónde guarda New Blood (RK2P01) lo que el SC nativo de WiiCompiled busca en las direcciones de Mario Kart Wii.
+#
+# The columns are those of RKDP01-os-addresses.txt; tests/test_wiicompiled_addresses.py checks every row.
+# Las columnas son las de RKDP01-os-addresses.txt.
+#
+# New Blood's SDK (December 2007) is nearly Mario Kart Wii's, so the variables of one source file keep
+# their distances; each one was then read in the function named as its evidence (docs/NEW_BLOOD.md).
+#
+# covers: runtime/src/hle/sc.cpp
+
+0x8029CEB0  0x80497678  the table of AREA names: JPN, USA, EUR... (five bytes each)  SCGetProductArea
+0x8029CEF8  0x804976C0  the table of GAME names                         SCGetProductGameRegion
+0x803869E0  0x80603A50  the buffer of SCGetProductCode                  SCGetProductCode

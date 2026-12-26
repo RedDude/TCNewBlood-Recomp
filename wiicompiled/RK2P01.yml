@@ -1,0 +1,66 @@
+# Project manifest for WiiCompiled's translator: Trauma Center: New Blood (Europe), RK2P01 revision 0.
+# Manifiesto del proyecto para el traductor de WiiCompiled: Trauma Center: New Blood (Europa).
+#
+# New Blood fills the third foreign game column of the patched runtime
+# (patches/wiicompiled/third-foreign-game.patch). Copy this file to
+# projects/trauma-center-nb-europe/recomp.yml inside a clone of github.com/patchzyy/wiicompiled.
+# New Blood llena la tercera columna del runtime. docs/NEW_BLOOD.md explains how it was mapped.
+
+schema_version: 1
+workspace_root: ../..
+
+project:
+  id: trauma-center-new-blood-rk2p01
+  display_name: "Trauma Center: New Blood (Europe)"
+  game_id: RK2P01
+  # The runtime's third foreign game column: guest_abi/third_foreign_game_*.inc.
+  # La tercera columna de juego externo del runtime.
+  foreign_build: 3
+
+memory:
+  base: 0x80000000
+  size: 0x01800000  # MEM1, the console's 24 MB of main memory
+  # The small data area bases that __init_registers (0x800041A8) loads with lis/ori:
+  # r2 at 0x80004224 and r13 at 0x8000422C.
+  # Las bases del área de datos pequeños que carga __init_registers con lis/ori.
+  sda_base: 0x80608A60
+  sda2_base: 0x8060C3C0
+
+inputs:
+  dol:
+    # Set RECOMP_RK2P01_DOL to your extracted orig/RK2P01/sys/main.dol.
+    # Pon en RECOMP_RK2P01_DOL la ruta de tu orig/RK2P01/sys/main.dol extraído.
+    path: "%RECOMP_RK2P01_DOL%"
+    sha256: 27a40c2dce491965d0f4738e1f8e1f6533da55dfa9c756152f3165af3d4c10c6
+
+translation:
+  entry_points:
+    - 0x8000403C  # __start, the DOL's entry point
+  function_map:
+    # wiicompiled/RK2P01-MAP.txt, written by tools/export_wiicompiled_map.py; copy it next to this file.
+    # wiicompiled/RK2P01-MAP.txt, lo escribe tools/export_wiicompiled_map.py; cópialo junto a este archivo.
+    path: projects/trauma-center-nb-europe/MAP.txt
+  # Off, as in Mario Kart Wii and Animal Parade: an instruction the translator does not know stops it,
+  # which is what we want to find out.
+  # Apagado, como en Mario Kart Wii y Animal Parade: una instrucción que el traductor no conozca lo
+  # detiene, que es justo lo que queremos averiguar.
+  allow_unsupported_instructions: false
+
+runtime:
+  # Holds only native/natives.cpp (native-new-blood/natives.cpp from tools/export_wiicompiled_layer.py): WiiCompiled's natives at
+  # this game's addresses. Left out, this setting defaults to runtime/src, and then the translator
+  # takes the natives at Mario Kart Wii's addresses as this game's.
+  # Solo contiene native/natives.cpp de tools/export_wiicompiled_layer.py. Si se omite, vale
+  # runtime/src, y el traductor toma las nativas en las direcciones de Mario Kart Wii como de este juego.
+  native_registration_root: projects/trauma-center-nb-europe/native
+  native_abi_directories: []
+
+# The runtime's CMake reads the translation from generated/ at the clone's root, as for Mario Kart Wii
+# (generated/build_shards/shards.cmake, generated/data_sections_init.cpp, generated/RuntimeConfig.h).
+# El CMake del runtime lee la traducción de generated/ en la raíz de la copia, igual que con Mario Kart Wii.
+output:
+  root: generated
+  functions: functions
+  runtime_config: RuntimeConfig.h
+  data_initializer: data_sections_init.cpp
+  base_manifest: base/base_manifest.json

@@ -38,6 +38,7 @@ y la europea como `second_foreign_game_*`. Un solo runtime lleva las dos tablas.
   registers the same functions through the table.
 - For the European disc, the same with `second_foreign_game_*`, config/RKDP01/symbols.txt,
   wiicompiled/RKDP01-*-addresses.txt and `native-europe/natives.cpp`.
+- For New Blood (RK2P01), the same with `third_foreign_game_*` and `native-new-blood/natives.cpp`.
 
 A native whose function this game does not have (Mario Kart Wii's own code, and SDK functions this game
 never links) has no row: the patched runtime leaves it unregistered.
@@ -127,6 +128,10 @@ KEPT_TRANSLATED = {
     # ISFS_OpenLib, ESP_GetTitleId and ESP_GetDataDir.
     # Como en Animal Parade, NANDInit queda traducida hasta probar cómo guarda este juego.
     "NANDInit",
+    # Only New Blood has it (named so far): NW4R's fog fills a table with it. WiiCompiled's native stops the
+    # game as not done yet, while the original is only arithmetic and works as it is.
+    # Solo la usa New Blood: la original son puras cuentas y funciona tal cual.
+    "GXInitFogAdjTable",
 }
 
 
@@ -279,7 +284,27 @@ EUROPE = Build(
     ios_release=1039,
 )
 
-BUILDS = (USA, EUROPE)
+# Trauma Center: New Blood, the European disc: the next game on the same engine, in the runtime's third
+# column (patches/wiicompiled/third-foreign-game.patch). Its OSInit builds __ArenaLo at 0x8061DBC0
+# (right before its call to OSSetMEM1ArenaLo at 0x801B94A8). PAL with 60 Hz, like the European Second
+# Opinion. Its disc's TMD names IOS35 (00000001-00000023), whose last release is 3608 (0xE18).
+# New Blood, el disco europeo: la tercera columna del runtime; el TMD dice IOS35.
+NEW_BLOOD = Build(
+    game_id="RK2P01",
+    title="Trauma Center: New Blood (RK2P01, Europe)",
+    symbols=REPOSITORY_ROOT / "config" / "RK2P01" / "symbols.txt",
+    prefix="third_foreign_game",
+    natives="native-new-blood",
+    facts=(
+        "    {\"RK2P01\", 'P', 0x524B3250u /* RK2P */, 1u /* PAL */, 0x8061DBC0u, "
+        '"EUR", "RVL-001(EUR)", "LEH", "PAL", "EU"},'
+    ),
+    arena_lo=0x8061DBC0,
+    ios_number=35,
+    ios_release=3608,
+)
+
+BUILDS = (USA, EUROPE, NEW_BLOOD)
 
 # The USA build's values, by the names the tests use.
 FACTS = USA.facts
@@ -410,7 +435,7 @@ def main() -> int:
         help="a clone of github.com/patchzyy/wiicompiled (default: TC_SO_WIICOMPILED)",
     )
     parser.add_argument(
-        "--out", type=Path, required=True, help="where to write guest_abi/, native/ and native-europe/"
+        "--out", type=Path, required=True, help="where to write guest_abi/ and the native folders"
     )
     arguments = parser.parse_args()
     if arguments.wiicompiled is None or not Path(arguments.wiicompiled).is_dir():

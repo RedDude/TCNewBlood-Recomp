@@ -49,12 +49,15 @@ GUEST_ADDRESS = re.compile(
 )
 
 WIICOMPILED = os.environ.get("TC_SO_WIICOMPILED")
-# Each game's main.dol: TC_SO_DOL for the USA disc, TC_SO_EUROPE_DOL for the European one.
+# Each game's main.dol: TC_SO_DOL for the USA disc, TC_SO_EUROPE_DOL for the European one and
+# TC_NB_EUROPE_DOL for New Blood's.
 # El main.dol de cada juego: TC_SO_DOL para el de EE. UU., TC_SO_EUROPE_DOL para el europeo.
 GAMES = {
     "RKDEEB": (os.environ.get("TC_SO_DOL"), SYMBOLS_PATH),
     "RKDP01": (os.environ.get("TC_SO_EUROPE_DOL"), REPOSITORY / "config" / "RKDP01" / "symbols.txt"),
+    "RK2P01": (os.environ.get("TC_NB_EUROPE_DOL"), REPOSITORY / "config" / "RK2P01" / "symbols.txt"),
 }
+DOL_VARIABLES = {"RKDEEB": "TC_SO_DOL", "RKDP01": "TC_SO_EUROPE_DOL", "RK2P01": "TC_NB_EUROPE_DOL"}
 needs_wiicompiled = pytest.mark.skipif(
     not WIICOMPILED or not (Path(WIICOMPILED) / "runtime/src/hle").is_dir(),
     reason="set TC_SO_WIICOMPILED to a clone of WiiCompiled",
@@ -120,8 +123,7 @@ def game_of(row: Row) -> tuple:
     game_id = row.table.split("-")[0]
     dol_path, symbols_path = GAMES[game_id]
     if not dol_path or not Path(dol_path).is_file():
-        variable = "TC_SO_DOL" if game_id == "RKDEEB" else "TC_SO_EUROPE_DOL"
-        pytest.skip(f"set {variable} to {game_id}'s main.dol")
+        pytest.skip(f"set {DOL_VARIABLES[game_id]} to {game_id}'s main.dol")
     if game_id not in _LOADED:
         dol = Dol(Path(dol_path))
         _LOADED[game_id] = dol, SymbolTable.read(Path(symbols_path)), find_small_data_bases(dol)

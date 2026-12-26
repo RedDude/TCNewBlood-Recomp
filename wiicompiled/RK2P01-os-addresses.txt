@@ -1,0 +1,52 @@
+# Trauma Center: New Blood (Europe), RK2P01: where it keeps what WiiCompiled's native OS looks for
+# at Mario Kart Wii's addresses.
+# Dónde guarda New Blood (RK2P01) lo que el OS nativo de WiiCompiled busca en las direcciones de Mario Kart Wii.
+#
+# The columns are those of RKDP01-os-addresses.txt; tests/test_wiicompiled_addresses.py checks every row.
+# Las columnas son las de RKDP01-os-addresses.txt.
+#
+# New Blood's SDK (December 2007) is nearly Mario Kart Wii's, so the variables of one source file keep
+# their distances; each one was then read in the function named as its evidence (docs/NEW_BLOOD.md).
+#
+# covers: runtime/src/hle/os runtime/src/fiber_manager.cpp
+
+# ---------------------------------------------------------------- functions
+0x801A20BC  0x801BB784  OSInitContext                                   name
+0x801A0620  0x801B9CE8  InsertAlarm (the runtime calls it to queue an alarm)  name
+0x801A1ED8  0x801BB5A0  OSSaveContext (the scheduler calls it before switching threads)  name
+0x801A961C  0x801C1B98  __OSThreadInit (a native runs it after its own start-up)  name
+0x801AADE0  0x801C31D0  __OSTimeToSystemTime (for the fire times of alarms)  name
+0x801A8088  0x801C0670  __OSUnlockAllMutex                              name
+0x801AA0F0  0x801C266C  OSExitThread (the return address of every new thread)  name
+0x801ABC0C  0x801C3FFC  __OSDefaultPowerCallback                        name
+0x80192F7C  0x801D2448  IPCInit                                         name
+
+# ---------------------------------------------------------------- OSThread.c
+0x80347130  0x80526810  the flag OSCreateThread reads before its slow path  OSCreateThread
+0x80347498  0x80526B78  DefaultThread (an OSThread, 0x318 bytes)        __OSThreadInit
+0x803477B0  0x80526E90  RunQueue[32] (right after DefaultThread)        OSResumeThread
+0x803478B0  0x80526F90  IdleContext (right after RunQueue)              __OSThreadInit
+0x80385AA8  0x80601A68  the word OSCreateThread masks with 0xF8 (starts at 0xF8)  OSCreateThread
+0x80385AE0  0x80601A98  SwitchThreadCallback (starts at DefaultSwitchThreadCallback)  __OSThreadInit
+0x80386918  0x80603828  Reschedule: OSDisableScheduler's count          __OSThreadInit
+0x8038691C  0x8060382C  RunQueueHint (the next word, in the same order)  __OSThreadInit
+0x80386920  0x80603830  RunQueueBits (the next word; the idle loop waits on it)  __OSThreadInit
+
+# ---------------------------------------------------------------- OSAlarm.c, OSInterrupt.c, and IPC
+0x803868A0  0x806037B0  AlarmQueue (head, tail)                         OSCancelAlarm
+0x803868F8  0x80603808  the pointer to the interrupt handler table      __OSGetInterruptHandler
+0x803867EC  0x80603A0C  IPCBufferLo, which IPCInit sets from __OSGetIPCBufferLo (not that one: it starts at -1)  IPCInit
+
+# ---------------------------------------------------------------- OSStateTM.c (five words in the same order)
+0x80386934  0x80603844  StmReady: the state manager is set up           __OSInitSTM
+0x80386938  0x80603848  the handle of /dev/stm/immediate                __OSInitSTM
+0x8038693C  0x8060384C  the handle of /dev/stm/eventhook                __OSInitSTM
+0x80386940  0x80603850  whether the event handler is waiting            __OSInitSTM
+0x80386948  0x80603858  PowerCallback                                   __OSInitSTM
+
+# ---------------------------------------------------------------- Mario Kart Wii only
+0x80386298  -           Mario Kart Wii's RFL manager, for its own RFLiIsWorking: not an OS variable  -
+0x805529A8  -           THP::VideoDecoder, a thread of Mario Kart Wii's movie player that OSCreateThread treats apart  -
+0x80552A74  -           THP::VideoDecoderOnMemory, the same             -
+0x8055531C  -           StaticR.rel's prolog, which a native wraps: this game has no REL  -
+0x8024373C  -           EGG::Thread::start, which the fibers wait on: Mario Kart Wii's own thread library, not in this game  -
