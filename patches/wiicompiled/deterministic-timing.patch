@@ -1,0 +1,1187 @@
+diff --git a/runtime/cmake/PlatformTests.cmake b/runtime/cmake/PlatformTests.cmake
+index 7f4446a..3a9d692 100644
+--- a/runtime/cmake/PlatformTests.cmake
++++ b/runtime/cmake/PlatformTests.cmake
+@@ -247,6 +247,7 @@ endif()
+ add_executable(mkw_fiber_manager_tests
+   "${MKW_TEST_RUNTIME_DIR}/tests/fiber_manager_tests.cpp"
+   "${MKW_TEST_RUNTIME_DIR}/src/fiber_manager.cpp"
++  "${MKW_TEST_RUNTIME_DIR}/src/det_clock.cpp"
+   "${MKW_TEST_RUNTIME_DIR}/src/hle/os/os_scheduler.cpp"
+   "${MKW_TEST_RUNTIME_DIR}/src/hle/storage/nand_callbacks.cpp"
+   "${MKW_TEST_RUNTIME_DIR}/src/hle/os/os_thread.cpp")
+diff --git a/runtime/include/bluetooth/emulated_remote_host.h b/runtime/include/bluetooth/emulated_remote_host.h
+index 15403fe..1b8388d 100644
+--- a/runtime/include/bluetooth/emulated_remote_host.h
++++ b/runtime/include/bluetooth/emulated_remote_host.h
+@@ -10,6 +10,10 @@ namespace Bluetooth {
+ 
+ RemoteHost& RemoteHostForThisGame();
+ 
++// Deterministic mode (det_clock.h): both players' controls are read once, as each retrace starts the
++// frame, and the game sees those until the next one. Real Wii Remotes do not play in this mode.
++void LatchFrameInput(uint32_t retraceCount);
++
+ // How the emulated remote is played, as Config.toml's [controls] mode keeps it
+ // (RuntimeConfigFile::kControlModes, in the same order). The mouse is the pointer in all of them.
+ enum class ControlMode { Mouse, MouseKeys, MouseController };
+diff --git a/runtime/include/det_clock.h b/runtime/include/det_clock.h
+new file mode 100644
+index 0000000..3671215
+--- /dev/null
++++ b/runtime/include/det_clock.h
+@@ -0,0 +1,56 @@
++#pragma once
++
++#include <chrono>
++#include <cstdint>
++#include <limits>
++
++// From WarioRecomp (GPL-3.0), github.com/santiagovalencia109/Wario-Land-Shake-It-Native-PC.
++// Deterministic ("lockstep") timing, the base of network play. Copies of the game on different
++// devices stay in step only if every guest-visible clock advances identically on all of them, so in
++// this mode the time base, VI retraces, audio DMA, OS alarms and sleep timers run on one virtual
++// timeline instead of the host's steady clock:
++//  * while guest code runs, virtual time stands still apart from a small step per mftb read, so a
++//    loop polling the time base still sees it move;
++//  * when no guest thread can run, the scheduler moves it straight to the next due event, after
++//    waiting for real time to reach that instant.
++// Real time only paces the timeline; no guest-visible decision depends on it. The wall-clock pumps
++// that deliver retraces, alarms and audio blocks from the middle of GX work or host frame waits are
++// off in this mode, since where they land in the guest's execution depends on host speed.
++namespace DetClock {
++
++inline constexpr uint64_t kNever = std::numeric_limits<uint64_t>::max();
++
++namespace detail {
++extern bool g_enabled;
++} // namespace detail
++
++inline bool Enabled() noexcept { return detail::g_enabled; }
++// Turns the mode on, with the time base at `originTicks`: the console's clock, so every device must
++// be given the same one. Must happen before the guest starts.
++void Enable(uint64_t originTicks) noexcept;
++// Tests: the timeline runs as fast as the PC can instead of in real time.
++void SetUnpaced(bool unpaced) noexcept;
++
++// Virtual time-base ticks since boot (60.75 MHz).
++uint64_t Now() noexcept;
++// Now(), then the per-read step: for the guest's own time-base reads.
++uint64_t ReadForGuest() noexcept;
++// Moves the timeline forward to `ticks` (never back).
++void AdvanceTo(uint64_t ticks) noexcept;
++// Sleeps until real time reaches the virtual instant `ticks`. A device that falls more than a few
++// frames behind (a slow scene, a debugger) re-anchors instead of fast-forwarding to catch up.
++void PaceTo(uint64_t ticks);
++// Forgets the real-time anchor, so the next PaceTo starts a fresh one (after a long host wait).
++void ResetPacing() noexcept;
++
++// Now() as a steady_clock time point on the virtual timeline, for code that keeps its deadlines as
++// time points. Never mix these with real Clock::now() values.
++std::chrono::steady_clock::time_point NowTimePoint() noexcept;
++inline uint64_t NowUs() noexcept {
++    return static_cast<uint64_t>(
++        std::chrono::duration_cast<std::chrono::microseconds>(NowTimePoint().time_since_epoch()).count());
++}
++// The first tick at which NowTimePoint() reaches `point` (the inverse of NowTimePoint, rounded up).
++uint64_t TicksAtOrAfter(std::chrono::steady_clock::time_point point) noexcept;
++
++} // namespace DetClock
+diff --git a/runtime/include/det_hash.h b/runtime/include/det_hash.h
+new file mode 100644
+index 0000000..c843300
+--- /dev/null
++++ b/runtime/include/det_hash.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include <cstdint>
++
++// Determinism diagnostics (det_clock.h). NB_DET_HASH=<file> writes one line per 60 retraces with a
++// fingerprint of guest memory; two runs with the same input must write the same file.
++// NB_DET_DUMP=<retrace>[,<retrace>...] also writes whole memory images next to it.
++namespace DetHash {
++void OnRetrace(uint32_t retraceCount);
++}
+diff --git a/runtime/include/hle_stubs.h b/runtime/include/hle_stubs.h
+index cdb5424..76f3478 100644
+--- a/runtime/include/hle_stubs.h
++++ b/runtime/include/hle_stubs.h
+@@ -11,6 +11,10 @@
+ void VI_HLE_ForceRetrace(CpuContext* ctx);
+ void VI_HLE_PollRetrace(CpuContext* ctx);
+ void VI_HLE_ProcessRetracesDeferred(int maxToProcess);
++// Deterministic mode (det_clock.h): the virtual tick of the next retrace and of the next audio block,
++// DetClock::kNever when there is none.
++uint64_t VI_HLE_DetNextRetraceTicks();
++uint64_t Audio_HLE_DetNextEventTicks();
+ void VI_HLE_WaitForNextRetracePoll();
+ // Single owner of the Aurora frame presentation sequence (seal, optional pace
+ // to the VI retrace boundary, pre-warm the next frame). paceToRetrace is true
+diff --git a/runtime/src/det_clock.cpp b/runtime/src/det_clock.cpp
+new file mode 100644
+index 0000000..6bb3daf
+--- /dev/null
++++ b/runtime/src/det_clock.cpp
+@@ -0,0 +1,148 @@
++#include "det_clock.h"
++
++#include "runtime_log.h"
++#include "timebase_contract.h"
++
++#include <algorithm>
++#include <atomic>
++#include <thread>
++
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++
++namespace DetClock {
++namespace detail {
++bool g_enabled = false;
++} // namespace detail
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++// About a microsecond of guest time per mftb read: enough for a loop that polls the time base to
++// get anywhere, too little to matter for the few hundred reads a frame makes.
++constexpr uint64_t kTicksPerGuestRead = 61;
++// How far real time may run ahead of the timeline before pacing gives up catching up and starts
++// over from the present (the backlog would otherwise play back as a burst of fast frames).
++constexpr auto kMaxLag = std::chrono::milliseconds(100);
++
++std::atomic<uint64_t> g_now{0};
++
++// Real-time anchor of the pacing: virtual instant g_anchorTicks happens at real time g_anchorReal.
++// Guest thread only.
++bool g_anchored = false;
++Clock::time_point g_anchorReal{};
++uint64_t g_anchorTicks = 0;
++
++void SleepUntil(Clock::time_point deadline) {
++#if defined(_WIN32)
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++    // The high-resolution waitable timer lands within about half a millisecond; spin the rest so
++    // frames keep an even cadence instead of the 1 ms scheduler sawtooth.
++    constexpr auto kSpin = std::chrono::microseconds(500);
++    struct HighResolutionTimer {
++        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                               TIMER_MODIFY_STATE | SYNCHRONIZE);
++        ~HighResolutionTimer() {
++            if (handle != nullptr) {
++                CloseHandle(handle);
++            }
++        }
++    };
++    static thread_local HighResolutionTimer timer;
++    const auto now = Clock::now();
++    if (deadline - now > kSpin && timer.handle != nullptr) {
++        const auto wait = std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10000000>>>(
++            deadline - kSpin - now);
++        LARGE_INTEGER due{};
++        due.QuadPart = -std::max<int64_t>(wait.count(), 1);
++        if (SetWaitableTimerEx(timer.handle, &due, 0, nullptr, nullptr, nullptr, 0) != FALSE) {
++            WaitForSingleObject(timer.handle, INFINITE);
++        }
++    }
++    while (Clock::now() < deadline) {
++        YieldProcessor();
++    }
++#else
++    // clock_nanosleep is precise to well under a millisecond on Android and Linux; no spin, which
++    // would only cost a phone battery.
++    std::this_thread::sleep_until(deadline);
++#endif
++}
++
++} // namespace
++
++bool g_unpaced = false;
++
++void SetUnpaced(bool unpaced) noexcept { g_unpaced = unpaced; }
++
++void Enable(uint64_t originTicks) noexcept {
++    if (!detail::g_enabled) {
++        g_now.store(originTicks, std::memory_order_relaxed);
++        detail::g_enabled = true;
++        RT_LOGF(RT_TAG_RUNTIME, "deterministic timing on: guest clocks run on a virtual timeline\n");
++    }
++}
++
++uint64_t Now() noexcept {
++    return g_now.load(std::memory_order_relaxed);
++}
++
++uint64_t ReadForGuest() noexcept {
++    return g_now.fetch_add(kTicksPerGuestRead, std::memory_order_relaxed);
++}
++
++void AdvanceTo(uint64_t ticks) noexcept {
++    uint64_t now = g_now.load(std::memory_order_relaxed);
++    while (ticks > now && !g_now.compare_exchange_weak(now, ticks, std::memory_order_relaxed)) {
++    }
++}
++
++void PaceTo(uint64_t ticks) {
++    if (g_unpaced) {
++        return;
++    }
++    const auto now = Clock::now();
++    if (!g_anchored || ticks < g_anchorTicks) {
++        g_anchored = true;
++        g_anchorReal = now;
++        g_anchorTicks = ticks;
++        return;
++    }
++    const auto target = g_anchorReal + TimeBaseContract::TicksToDuration(ticks - g_anchorTicks);
++    if (now >= target) {
++        if (now - target > kMaxLag) {
++            g_anchorReal = now;
++            g_anchorTicks = ticks;
++        }
++        return;
++    }
++    SleepUntil(target);
++}
++
++void ResetPacing() noexcept {
++    g_anchored = false;
++}
++
++Clock::time_point NowTimePoint() noexcept {
++    return Clock::time_point{TimeBaseContract::TicksToDuration(Now())};
++}
++
++uint64_t TicksAtOrAfter(Clock::time_point point) noexcept {
++    const auto sinceEpoch = std::chrono::duration_cast<std::chrono::nanoseconds>(point.time_since_epoch()).count();
++    if (sinceEpoch <= 0) {
++        return 0;
++    }
++    const uint64_t ns = static_cast<uint64_t>(sinceEpoch);
++    constexpr uint64_t kNum = TimeBaseContract::kTickRatioNumerator;    // 243 ticks
++    constexpr uint64_t kDen = TimeBaseContract::kTickRatioDenominator;  // per 4000 ns
++    return (ns / kDen) * kNum + ((ns % kDen) * kNum + kDen - 1) / kDen;
++}
++
++} // namespace DetClock
+diff --git a/runtime/src/det_hash.cpp b/runtime/src/det_hash.cpp
+new file mode 100644
+index 0000000..fb8fbc2
+--- /dev/null
++++ b/runtime/src/det_hash.cpp
+@@ -0,0 +1,88 @@
++#include "det_hash.h"
++
++#include "det_clock.h"
++#include "memory.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <set>
++#include <string>
++
++namespace DetHash {
++namespace {
++
++constexpr uint32_t kEvery = 60;
++struct Region {
++    uint32_t base;
++    size_t bytes;
++};
++constexpr Region kRegions[2] = {{0x80000000u, 24u << 20}, {0x90000000u, 64u << 20}};
++
++uint64_t HashRegion(const Region& region) {
++    if (!Memory::Contains(region.base, region.bytes)) {
++        return 0;
++    }
++    const auto* bytes = reinterpret_cast<const unsigned char*>(Memory::GetPointer(region.base, region.bytes));
++    uint64_t hash = 0x9E3779B97F4A7C15ull;
++    for (size_t i = 0; i < region.bytes; i += 8) {
++        uint64_t word;
++        std::memcpy(&word, bytes + i, 8);
++        hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;
++        hash ^= hash >> 32;
++    }
++    return hash;
++}
++
++} // namespace
++
++void OnRetrace(uint32_t retraceCount) {
++    static const char* const s_path = std::getenv("NB_DET_HASH");
++    if (s_path == nullptr) {
++        return;
++    }
++    static std::FILE* const s_file = std::fopen(s_path, "w");
++    static const std::set<uint32_t> s_dumps = [] {
++        std::set<uint32_t> dumps;
++        const char* text = std::getenv("NB_DET_DUMP");
++        while (text != nullptr && *text != '\0') {
++            char* end = nullptr;
++            const unsigned long value = std::strtoul(text, &end, 10);
++            if (end == text) {
++                break;
++            }
++            dumps.insert(static_cast<uint32_t>(value));
++            text = *end == ',' ? end + 1 : end;
++        }
++        return dumps;
++    }();
++    if (s_file != nullptr && retraceCount % kEvery == 0) {
++        std::fprintf(s_file, "%u %llu %016llx %016llx\n", retraceCount,
++                     static_cast<unsigned long long>(DetClock::Now()),
++                     static_cast<unsigned long long>(HashRegion(kRegions[0])),
++                     static_cast<unsigned long long>(HashRegion(kRegions[1])));
++        std::fflush(s_file);
++        // One hash per 4 KB page too, so a difference is found without whole images.
++        static std::FILE* const s_pages = std::fopen((std::string(s_path) + ".pages").c_str(), "wb");
++        if (s_pages != nullptr) {
++            for (const Region& region : kRegions) {
++                for (uint32_t page = 0; page < region.bytes; page += 4096) {
++                    const uint64_t hash = HashRegion({region.base + page, 4096});
++                    std::fwrite(&hash, sizeof(hash), 1, s_pages);
++                }
++            }
++            std::fflush(s_pages);
++        }
++    }
++    if (s_dumps.count(retraceCount) != 0) {
++        for (int i = 0; i < 2; ++i) {
++            const std::string path = std::string(s_path) + "." + std::to_string(retraceCount) + ".mem" + std::to_string(i + 1);
++            if (std::FILE* out = std::fopen(path.c_str(), "wb")) {
++                std::fwrite(Memory::GetPointer(kRegions[i].base, kRegions[i].bytes), 1, kRegions[i].bytes, out);
++                std::fclose(out);
++            }
++        }
++    }
++}
++
++} // namespace DetHash
+diff --git a/runtime/src/hle/audio/audio.cpp b/runtime/src/hle/audio/audio.cpp
+index fc8d08b..e6dd7c7 100644
+--- a/runtime/src/hle/audio/audio.cpp
++++ b/runtime/src/hle/audio/audio.cpp
+@@ -1,3 +1,5 @@
++#include "det_clock.h"
++#include "timebase_contract.h"
+ #include "memory.h"
+ #include "guest_interrupt_context.h"
+ #include "hle_stubs.h"
+@@ -46,6 +48,7 @@ struct AIDmaState {
+     uint32_t sampleRate = kDefaultSampleRate;
+     uint32_t bytesLeft = 0;
+     double accumulatorSeconds = 0.0;
++    uint64_t detBlockDueTicks = 0; // deterministic mode: when the current block ends, 0 not armed
+     bool tickActive = false;
+     bool loggedBackendFailure = false;
+     bool loggedMissingCallback = false;
+@@ -150,6 +153,7 @@ extern "C" void OSStopAudioSystem_801A1520()
+         g_ai.registerStartAddr = 0;
+         g_ai.bytesLeft = 0;
+         g_ai.accumulatorSeconds = 0.0;
++        g_ai.detBlockDueTicks = 0;
+     }
+     AxDspHle::Stop();
+ }
+@@ -280,6 +284,7 @@ extern "C" void AIStartDMA_80124048()
+         g_ai.sampleRate = rate;
+         g_ai.enabled = true;
+         g_ai.bytesLeft = g_ai.length;
++        g_ai.detBlockDueTicks = 0;
+     }
+     if (!EnsureAudioBackend(rate)) {
+         ReportAudioProblem("AIStartDMA", "audio backend init failed");
+@@ -528,14 +533,138 @@ int64_t ConsumeAudioPollDeltaMicros()
+ 
+ } // namespace
+ 
++namespace {
++
++// One DMA block's length on the virtual timeline: 0x180 bytes of 32 kHz stereo (3 ms) is exactly
++// 182250 ticks.
++uint64_t DetBlockTicks(uint32_t length, uint32_t sampleRate)
++{
++    const uint64_t bytesPerSecond = static_cast<uint64_t>(sampleRate) * kAudioChannels * kBytesPerSample;
++    return bytesPerSecond == 0 ? 0 : static_cast<uint64_t>(length) * TimeBaseContract::kTicksPerSecond / bytesPerSecond;
++}
++
++// Deterministic counterpart of Audio_HLE_Tick: delivers every block whose virtual completion time
++// has passed, in the same order (mix join, output push, AI DMA callback, deferred AX callbacks).
++void AudioTickDeterministic(CpuContext* ctx)
++{
++    uint32_t startAddr = 0;
++    uint32_t length = 0;
++    uint32_t callback = 0;
++    uint32_t sampleRate = kDefaultSampleRate;
++    {
++        std::lock_guard<std::mutex> lock(g_ai.mutex);
++        if (!g_ai.enabled || g_ai.startAddr == 0 || g_ai.length == 0 || g_ai.sampleRate == 0 || g_ai.tickActive) {
++            return;
++        }
++        startAddr = g_ai.startAddr;
++        length = g_ai.length;
++        callback = g_ai.callback;
++        sampleRate = g_ai.sampleRate;
++        const uint64_t blockTicks = DetBlockTicks(length, sampleRate);
++        if (blockTicks == 0) {
++            return;
++        }
++        if (g_ai.detBlockDueTicks == 0) {
++            g_ai.detBlockDueTicks = DetClock::Now() + blockTicks;
++        }
++        if (DetClock::Now() < g_ai.detBlockDueTicks) {
++            return;
++        }
++        g_ai.tickActive = true;
++    }
++
++    struct ActiveTickReset {
++        ~ActiveTickReset()
++        {
++            std::lock_guard<std::mutex> lock(g_ai.mutex);
++            g_ai.tickActive = false;
++        }
++    } activeTickReset;
++
++    CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
++    CpuContextScope scope(cpu);
++
++    for (int blocksCompleted = 0; blocksCompleted < kMaxBlocksPerTick; ++blocksCompleted) {
++        {
++            std::lock_guard<std::mutex> lock(g_ai.mutex);
++            if (DetClock::Now() < g_ai.detBlockDueTicks) {
++                break;
++            }
++            g_ai.detBlockDueTicks += DetBlockTicks(length, sampleRate);
++            g_ai.bytesLeft = 0;
++        }
++
++        AxDspHle::JoinMixWorker();
++        if (EnsureAudioBackend(sampleRate) && !PushAudioBlock(startAddr, length)) {
++            std::lock_guard<std::mutex> lock(g_ai.mutex);
++            if (!g_ai.loggedAccessFailure) {
++                g_ai.loggedAccessFailure = true;
++                ReportAudioProblem("Audio", "failed to read DMA buffer; disabling audio DMA");
++            }
++            g_ai.enabled = false;
++            return;
++        }
++
++        if (callback != 0) {
++            const auto* info = TranslatedFunctionRegistry::FindByAddressPtr(callback);
++            if (info && info->rawCpuInvoker) {
++                Memory::TryWrite32(kAICallbackBusyAddr, 1);
++                InvokeIndirectCpu(callback, cpu);
++                Memory::TryWrite32(kAICallbackBusyAddr, 0);
++                AxDspHle::ServiceDeferredCallbacks();
++            }
++        }
++
++        std::lock_guard<std::mutex> lock(g_ai.mutex);
++        startAddr = g_ai.startAddr;
++        length = g_ai.length;
++        callback = g_ai.callback;
++        sampleRate = g_ai.sampleRate;
++        g_ai.bytesLeft = g_ai.length;
++        if (!g_ai.enabled || startAddr == 0 || length == 0 || DetBlockTicks(length, sampleRate) == 0) {
++            break;
++        }
++    }
++
++    std::lock_guard<std::mutex> lock(g_ai.mutex);
++    const uint64_t blockTicks = DetBlockTicks(g_ai.length, g_ai.sampleRate);
++    const uint64_t now = DetClock::Now();
++    if (blockTicks != 0 && g_ai.detBlockDueTicks > now) {
++        // The guest polls AIGetDMABytesLeft to size its work; report what is left of this block.
++        const uint64_t remaining = std::min<uint64_t>(g_ai.detBlockDueTicks - now, blockTicks);
++        g_ai.bytesLeft = static_cast<uint32_t>(remaining * g_ai.length / blockTicks) & ~0x1Fu;
++    }
++}
++
++} // namespace
++
++uint64_t Audio_HLE_DetNextEventTicks()
++{
++    std::lock_guard<std::mutex> lock(g_ai.mutex);
++    if (!g_ai.enabled || g_ai.startAddr == 0 || g_ai.length == 0 || g_ai.sampleRate == 0) {
++        return DetClock::kNever;
++    }
++    if (g_ai.detBlockDueTicks == 0) {
++        return DetClock::Now();  // not armed yet: the next poll arms it
++    }
++    return g_ai.detBlockDueTicks;
++}
++
+ void Audio_HLE_Poll(CpuContext* ctx)
+ {
+     MusicAttenuation::TickGuest();
++    if (DetClock::Enabled()) {
++        AudioTickDeterministic(ctx);
++        return;
++    }
+     Audio_HLE_Tick(ctx, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()));
+ }
+ 
+ void Audio_HLE_PollDeferred()
+ {
++    if (DetClock::Enabled()) {
++        return; // a wall-clock pump: only the scheduler delivers audio blocks then
++    }
+     if (!OS_HLE_InterruptsEnabled()) {
+         // Leave the elapsed interval unconsumed so the next poll still sees it.
+         return;
+diff --git a/runtime/src/hle/audio/ax_mix.cpp b/runtime/src/hle/audio/ax_mix.cpp
+index d1d9e55..30e5b63 100644
+--- a/runtime/src/hle/audio/ax_mix.cpp
++++ b/runtime/src/hle/audio/ax_mix.cpp
+@@ -1,3 +1,4 @@
++#include "det_clock.h"
+ #include "ax_dsp.h"
+ 
+ #include "ax_internal.h"
+@@ -347,7 +348,9 @@ private:
+             PushMail(kDspSync);
+         }
+ 
+-        const bool deferred = m_mixWorkerEnabled && EnsureMixWorker();
++        // Deterministic mode (det_clock.h) mixes here: a worker writes guest memory at a moment that
++        // depends on this PC, and two devices no longer agree.
++        const bool deferred = !DetClock::Enabled() && m_mixWorkerEnabled && EnsureMixWorker();
+         m_deferredAux = deferred;
+         m_auxInCount = 0;
+         if (deferred) {
+diff --git a/runtime/src/hle/bluetooth/bt_usb_device.cpp b/runtime/src/hle/bluetooth/bt_usb_device.cpp
+index 7b04834..99b1983 100644
+--- a/runtime/src/hle/bluetooth/bt_usb_device.cpp
++++ b/runtime/src/hle/bluetooth/bt_usb_device.cpp
+@@ -3,6 +3,7 @@
+ #include "bluetooth/bt_controller.h"
+ #include "bluetooth/emulated_remote_host.h"
+ #include "hle/runtime_parse_helpers.h"
++#include "det_clock.h"
+ #include "memory.h"
+ #include "runtime_log.h"
+ #include "wiimote_host.h"
+@@ -59,6 +60,9 @@ Device& Dev() {
+ }
+ 
+ uint64_t NowUs() {
++    if (DetClock::Enabled()) {
++        return DetClock::NowUs();
++    }
+     using namespace std::chrono;
+     return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+ }
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index 2a952ce..be489d2 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -6,6 +6,7 @@
+ #include "bluetooth/emulated_remote_host.h"
+ 
+ #include "bluetooth/emulated_remote.h"
++#include "det_clock.h"
+ #include "guest_abi/guest_region.h"
+ #include "input_bindings.h"
+ #include "runtime_config.h"
+@@ -31,6 +32,9 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstring>
++#include <vector>
++#include <cstdio>
++#include <cstdlib>
+ 
+ namespace Bluetooth {
+ namespace {
+@@ -45,6 +49,9 @@ constexpr uint64_t kSampleIntervalUs = 4000;
+ std::atomic_int g_controlMode{-1};
+ 
+ uint64_t NowUs() {
++    if (DetClock::Enabled()) {
++        return DetClock::NowUs();
++    }
+     using namespace std::chrono;
+     return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+ }
+@@ -718,17 +725,58 @@ bool SecondPlayerReady() {
+     return SecondPlayerGamepad() != nullptr;
+ }
+ 
++// Deterministic mode: the controls of the frame being played (LatchFrameInput).
++struct FrameControls {
++    bool twoPlayers = false;
++    std::array<EmulatedInput, kEmulatedSlots> input;
++};
++FrameControls g_frame;
++
++// Diagnostics: controls by retrace (NB_DET_SCRIPT names the file), each line
++// "from to slot x y KEYS stickX stickY"; whatever no line covers is a remote at rest.
++bool ScriptedFrame(uint32_t retrace) {
++    static const char* const s_path = std::getenv("NB_DET_SCRIPT");
++    if (s_path == nullptr) return false;
++    struct Line { uint32_t from, to; int slot; float x, y, sx, sy; char keys[32]; };
++    static const std::vector<Line> s_lines = [] {
++        std::vector<Line> lines;
++        if (FILE* f = std::fopen(s_path, "r")) {
++            Line l{};
++            while (std::fscanf(f, "%u %u %d %f %f %31s %f %f", &l.from, &l.to, &l.slot, &l.x, &l.y, l.keys, &l.sx, &l.sy) == 8) lines.push_back(l);
++            std::fclose(f);
++        }
++        return lines;
++    }();
++    g_frame.input = {};
++    for (const Line& l : s_lines) {
++        if (retrace < l.from || retrace >= l.to || l.slot < 0 || l.slot > 1) continue;
++        EmulatedInput& input = g_frame.input[l.slot];
++        input = {};
++        input.pointerValid = true;
++        TraumaCenterMouse::AimAtPicture(l.x, l.y, input, l.slot);
++        input.stickX = l.sx; input.stickY = l.sy;
++        for (const char* k = l.keys; *k; ++k) {
++            if (*k == 'A') input.buttons |= RemoteButton::kA;
++            if (*k == 'B') input.buttons |= RemoteButton::kB;
++            if (*k == '+') input.buttons |= RemoteButton::kPlus;
++            if (*k == 'Z') input.z = true;
++            if (*k == 'C') input.c = true;
++        }
++    }
++    return true;
++}
++
+ class Host final : public RemoteHost {
+ public:
+     explicit Host(RemoteHost& real) : m_real(real) {}
+ 
+     bool IsAttached(size_t slot) const override {
+-        return Emulates(slot) || m_real.IsAttached(slot);
++        return Emulates(slot) || (!DetClock::Enabled() && m_real.IsAttached(slot));
+     }
+ 
+     bool ConsumeWake(size_t slot) override {
+         if (!Emulates(slot)) {
+-            return m_real.ConsumeWake(slot);
++            return !DetClock::Enabled() && m_real.ConsumeWake(slot);
+         }
+         // Like a real remote: it asks to connect once at start, and again after the game let it go
+         // when a button is pressed.
+@@ -816,6 +864,9 @@ private:
+         if (slot >= kEmulatedSlots || !GuestRegion::IsForeignGame()) {
+             return false;
+         }
++        if (DetClock::Enabled()) {
++            return slot == kEmulatedSlot || g_frame.twoPlayers;
++        }
+         if (m_players[slot].link != LinkState::Down) {
+             return true;
+         }
+@@ -823,6 +874,9 @@ private:
+     }
+ 
+     const EmulatedInput& Sample(size_t slot, uint64_t now = NowUs()) {
++        if (DetClock::Enabled()) {
++            return m_players[slot].input = g_frame.input[slot];
++        }
+         if (now - m_players[slot].sampledUs >= kSampleIntervalUs) {
+             m_players[slot].input = slot == kSecondSlot ? ReadSecondPlayer(SecondPlayerGamepad()) : ReadControls();
+             m_players[slot].sampledUs = now;
+@@ -864,6 +918,14 @@ void SetControlMode(ControlMode mode) {
+     g_controlMode.store(static_cast<int>(mode), std::memory_order_relaxed);
+ }
+ 
++void LatchFrameInput(uint32_t retraceCount) {
++    static const bool s_two = TraumaCenterDisc::NewBlood();
++    g_frame.twoPlayers = s_two;
++    if (ScriptedFrame(retraceCount)) return;
++    g_frame.input[kEmulatedSlot] = ReadControls();
++    g_frame.input[kSecondSlot] = ReadSecondPlayer(SecondPlayerGamepad());
++}
++
+ RemoteHost& RemoteHostForThisGame() {
+     static Host host(Wiimote::Host());
+     return host;
+diff --git a/runtime/src/hle/gx/gx_vertex.cpp b/runtime/src/hle/gx/gx_vertex.cpp
+index 0c45c7d..a76d0cd 100644
+--- a/runtime/src/hle/gx/gx_vertex.cpp
++++ b/runtime/src/hle/gx/gx_vertex.cpp
+@@ -1,5 +1,6 @@
+ #include <atomic>
+ // gx_vertex.cpp - Vertex Descriptor and Attribute Functions
++#include "det_clock.h"
+ #include "gx_internal.h"
+ #include "gx_stream_common.h"
+ #include "gx_vtx_shadow.h"
+@@ -307,7 +308,8 @@ thread_local bool g_inGxBeginOrFifo = false;
+ thread_local std::chrono::steady_clock::time_point g_nextDeferredTimingPoll{};
+ 
+ void ServiceDeferredTimingDuringGxWork() {
+-    if (g_inGxBeginOrFifo) {
++    // Deterministic mode delivers these events only at their virtual time.
++    if (g_inGxBeginOrFifo || DetClock::Enabled()) {
+         return;
+     }
+ 
+diff --git a/runtime/src/hle/os/os_alarm.cpp b/runtime/src/hle/os/os_alarm.cpp
+index 2c08823..b1661ea 100644
+--- a/runtime/src/hle/os/os_alarm.cpp
++++ b/runtime/src/hle/os/os_alarm.cpp
+@@ -5,6 +5,7 @@
+ #include <mutex>
+ 
+ #include "abi_bridge.h"
++#include "det_clock.h"
+ #include "memory.h"
+ #include "guest_interrupt_context.h"
+ #include "hle_stubs.h"
+@@ -251,6 +252,21 @@ bool ProcessAlarmQueue(CpuContext* cpu, int maxToProcess)
+ 
+     return handledAny;
+ }
++
++uint64_t NextAlarmTicks()
++{
++    uint32_t head = 0, fireHi = 0, fireLo = 0, baseHi = 0, baseLo = 0;
++    if (!::Memory::TryRead32(kAlarmQueueAddr, head) || head == 0 ||
++        !::Memory::TryRead32(head + kAlarmFireTimeHiOffset, fireHi) ||
++        !::Memory::TryRead32(head + kAlarmFireTimeLoOffset, fireLo) ||
++        !::Memory::TryRead32(0x800030D8u, baseHi) || !::Memory::TryRead32(0x800030DCu, baseLo)) {
++        return DetClock::kNever;
++    }
++    // Fire times are system time: the time base plus the boot-time base ReadSystemTime adds.
++    const uint64_t fireTime = (static_cast<uint64_t>(fireHi) << 32) | fireLo;
++    const uint64_t base = (static_cast<uint64_t>(baseHi) << 32) | baseLo;
++    return fireTime > base ? fireTime - base : 0;
++}
+ } // namespace OsHleInternal
+ 
+ extern "C" void OSSetAlarm_HLE_801a0870(CpuContext* ctx)
+@@ -363,7 +379,7 @@ extern "C" void OS_HLE_ProcessAlarms(int maxToProcess)
+ 
+ extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess)
+ {
+-    if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
++    if (DetClock::Enabled() || maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
+         return;
+     }
+ 
+diff --git a/runtime/src/hle/os/os_init.cpp b/runtime/src/hle/os/os_init.cpp
+index 620a7ed..a0bc33c 100644
+--- a/runtime/src/hle/os/os_init.cpp
++++ b/runtime/src/hle/os/os_init.cpp
+@@ -10,6 +10,8 @@
+ #include <string>
+ #include <thread>
+ 
++#include "det_clock.h"
++#include "timebase_contract.h"
+ #include "abi_bridge.h"
+ #include "memory.h"
+ #include "hle_stubs.h"
+@@ -84,6 +86,13 @@ extern "C" void GKI_delay_HLE_801301b4()
+     // module answers through IPC interrupts and the 2 ms BTU alarm. Service both
+     // here and let the wall clock advance.
+     OS_HLE_ProcessAlarms(32);
++    if (DetClock::Enabled()) {
++        // Deterministic mode: the millisecond passes on the virtual timeline.
++        const uint64_t next = DetClock::Now() + TimeBaseContract::kTicksPerSecond / 1000;
++        DetClock::PaceTo(next);
++        DetClock::AdvanceTo(next);
++        return;
++    }
+     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ }
+ 
+diff --git a/runtime/src/hle/os/os_internal.h b/runtime/src/hle/os/os_internal.h
+index 2e7eb88..47bc27f 100644
+--- a/runtime/src/hle/os/os_internal.h
++++ b/runtime/src/hle/os/os_internal.h
+@@ -131,6 +131,10 @@ uint32_t SetThreadEffectivePriority(uint32_t threadPtr, int32_t priority);
+ void CancelSleepTimer(uint32_t threadPtr);
+ void ClearOutstandingPark(uint32_t threadPtr);
+ bool ProcessSleepTimers(CpuContext* cpu);
++// Deterministic mode (det_clock.h): the virtual tick the earliest sleep timer or alarm comes due,
++// DetClock::kNever when there is none.
++uint64_t NextSleepTimerTicks();
++uint64_t NextAlarmTicks();
+ 
+ // Defined in os_alarm.cpp.
+ bool ProcessAlarmQueue(CpuContext* cpu, int maxToProcess);
+diff --git a/runtime/src/hle/os/os_scheduler.cpp b/runtime/src/hle/os/os_scheduler.cpp
+index d513c89..47489c3 100644
+--- a/runtime/src/hle/os/os_scheduler.cpp
++++ b/runtime/src/hle/os/os_scheduler.cpp
+@@ -1,8 +1,11 @@
++#include <algorithm>
+ // SelectThread scheduler, OSWakeupThread and the OSMutex primitives.
+ 
+ #include <cstdint>
+ #include <iostream>
+ 
++#include "det_clock.h"
++#include "timebase_contract.h"
+ #include "abi_bridge.h"
+ #include "memory.h"
+ #include "hle_stubs.h"
+@@ -94,6 +97,31 @@ void PromoteThreadPriority(uint32_t threadPtr, int32_t priority)
+ extern "C" void OSWakeupThread_HLE_801aaaa4(CpuContext* ctx);
+ extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx);
+ 
++// Deterministic idle (det_clock.h): deliver everything due at the current virtual instant, in a
++// fixed order, and if that made no thread runnable, wait for real time to reach the next event and
++// move the timeline there. Every device therefore wakes its threads at the same points.
++static void DeterministicIdleStep(CpuContext* cpu)
++{
++    ProcessSleepTimers(cpu);
++    Audio_HLE_Poll(cpu);
++    if (::Memory::Read32(kSchedulerPendingFlagAddr) != 0) {
++        return;
++    }
++    VI_HLE_PollRetrace(cpu);
++    ProcessAlarmQueue(cpu, 8);
++    if (::Memory::Read32(kSchedulerPendingFlagAddr) != 0) {
++        return;
++    }
++    const uint64_t now = DetClock::Now();
++    // The Bluetooth and IOS completions are pumped with the alarms, so never step past a millisecond.
++    constexpr uint64_t kMaxStep = TimeBaseContract::kTicksPerSecond / 1000;
++    uint64_t next = std::min({VI_HLE_DetNextRetraceTicks(), Audio_HLE_DetNextEventTicks(), NextSleepTimerTicks(),
++                              NextAlarmTicks(), now + kMaxStep});
++    next = std::max(next, now + 1); // an event that is due but could not be delivered still moves time on
++    DetClock::PaceTo(next);
++    DetClock::AdvanceTo(next);
++}
++
+ static void TryInvokeSwitchCallback(uint32_t oldCtx, uint32_t newCtx, CpuContext* cpu)
+ {
+     try {
+@@ -229,6 +257,10 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
+             OS__EnableInterrupts_801a65c0();
+ 
+             while (::Memory::Read32(kSchedulerPendingFlagAddr) == 0) {
++                if (DetClock::Enabled()) {
++                    DeterministicIdleStep(cpu);
++                    continue;
++                }
+                 ProcessSleepTimers(cpu);
+                 // Dolphin models DSP audio DMA as an independent 4 kHz timing
+                 // event.  Poll it from the guest scheduler instead of batching
+diff --git a/runtime/src/hle/os/os_sleep.cpp b/runtime/src/hle/os/os_sleep.cpp
+index 1a6cee1..de3080d 100644
+--- a/runtime/src/hle/os/os_sleep.cpp
++++ b/runtime/src/hle/os/os_sleep.cpp
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "abi_bridge.h"
++#include "det_clock.h"
+ #include "memory.h"
+ #include "hle_stubs.h"
+ #include "ppc_runtime.h"
+@@ -23,6 +24,22 @@ namespace OsHleInternal {
+ std::mutex gSleepTimerMutex;
+ std::vector<SleepTimerEntry> gSleepTimers;
+ 
++// Sleep deadlines are on the virtual timeline in deterministic mode.
++static std::chrono::steady_clock::time_point SleepNow()
++{
++    return DetClock::Enabled() ? DetClock::NowTimePoint() : std::chrono::steady_clock::now();
++}
++
++uint64_t NextSleepTimerTicks()
++{
++    std::lock_guard<std::mutex> lock(gSleepTimerMutex);
++    uint64_t next = DetClock::kNever;
++    for (const SleepTimerEntry& entry : gSleepTimers) {
++        next = std::min(next, DetClock::TicksAtOrAfter(entry.deadline));
++    }
++    return next;
++}
++
+ void CancelSleepTimer(uint32_t threadPtr)
+ {
+     std::lock_guard<std::mutex> lock(gSleepTimerMutex);
+@@ -65,7 +82,7 @@ void ScheduleSleepTimer(uint32_t threadPtr, uint64_t ticks)
+     using Clock = std::chrono::steady_clock;
+ 
+     const auto duration = TimeBaseContract::TicksToDuration(ticks);
+-    const auto deadline = Clock::now() + duration;
++    const auto deadline = SleepNow() + duration;
+ 
+     std::lock_guard<std::mutex> lock(gSleepTimerMutex);
+     std::erase_if(gSleepTimers, [threadPtr](const SleepTimerEntry& entry) {
+@@ -89,7 +106,7 @@ bool ProcessSleepTimers(CpuContext* cpu)
+     bool processedAny = false;
+     constexpr size_t kMaxTimersPerCall = 64;
+     size_t processedCount = 0;
+-    const auto now = Clock::now();
++    const auto now = SleepNow();
+     while (processedCount < kMaxTimersPerCall) {
+         SleepTimerEntry timer{0, {}};
+         bool found = false;
+@@ -193,7 +210,7 @@ bool ProcessSleepTimers(CpuContext* cpu)
+                     ++it;
+                 }
+             }
+-            const auto reconcileNow = Clock::now();
++            const auto reconcileNow = SleepNow();
+             for (const uint32_t threadPtr : outstanding) {
+                 if (SleepTimerIsPending(threadPtr)) {
+                     strandFirstSeen.erase(threadPtr);
+diff --git a/runtime/src/hle/os/os_time.cpp b/runtime/src/hle/os/os_time.cpp
+index ab8ddef..aacf1da 100644
+--- a/runtime/src/hle/os/os_time.cpp
++++ b/runtime/src/hle/os/os_time.cpp
+@@ -1,3 +1,4 @@
++#include "det_clock.h"
+ #include "memory.h"
+ #include "hle_stubs.h"
+ #include "ppc_runtime.h"
+@@ -12,7 +13,8 @@
+ namespace OsHleInternal {
+ uint64_t ReadSystemTime()
+ {
+-    const uint64_t timeBase = PPC_ReadTimeBase();
++    // The host reads this too (alarms), which must not move the virtual timeline.
++    const uint64_t timeBase = DetClock::Enabled() ? DetClock::Now() : PPC_ReadTimeBase();
+     const uint32_t baseHi = ::Memory::Read32(0x800030D8u);
+     const uint32_t baseLo = ::Memory::Read32(0x800030DCu);
+     const uint64_t base = (static_cast<uint64_t>(baseHi) << 32) | baseLo;
+@@ -43,6 +45,9 @@ extern "C" uint32_t OS____GetSystemTime_801aad7c(uint32_t /*r3_hi*/, uint32_t /*
+ 
+     uint64_t now = 0;
+     try {
++        if (DetClock::Enabled()) {
++            DetClock::ReadForGuest(); // a loop that polls the time sees it move
++        }
+         now = ReadSystemTime();
+     } catch (const ::Memory::AccessViolation& e) {
+         LogMemoryError(RT_TAG_OS, "OS____GetSystemTime_801aad7c", e);
+diff --git a/runtime/src/hle/vi.cpp b/runtime/src/hle/vi.cpp
+index 3120015..90de351 100644
+--- a/runtime/src/hle/vi.cpp
++++ b/runtime/src/hle/vi.cpp
+@@ -1,3 +1,7 @@
++#include "bluetooth/emulated_remote_host.h"
++#include "det_clock.h"
++#include "det_hash.h"
++#include "timebase_contract.h"
+ #include "hle_stubs.h"
+ #include "memory.h"
+ #include "abi_bridge.h"
+@@ -111,6 +115,7 @@ struct ViState {
+     uint32_t xfbHeight = 480;
+     bool fieldOdd = false;
+     Clock::time_point lastRetrace = Clock::now();
++    uint64_t detLastRetraceTicks = 0; // deterministic mode: lastRetrace on the virtual timeline
+     std::chrono::microseconds retraceInterval{16666us}; // ~60 Hz
+     bool hasValidXfb = false; // True once we've received at least one GXCopyDisp
+     uint32_t readyXfb = 0;    // XFB address from the most recent GXCopyDisp
+@@ -316,6 +321,9 @@ bool FastForwardKeyHeld() {
+ 
+ // The time from one retrace to the next as the game sees it. Called with g_viMutex held.
+ std::chrono::microseconds RetraceIntervalLocked() {
++    if (DetClock::Enabled()) {
++        return g_vi.retraceInterval; // no fast-forward: it depends on this PC's keys and settings
++    }
+     const bool covered = g_vi.black || ScreenCovered();
+     if (g_wasCovered && !covered) {
+         StartLoadingScreenLocked();
+@@ -369,6 +377,10 @@ void WriteGuestStateLocked() {
+     }
+ }
+ 
++uint64_t IntervalTicks(std::chrono::microseconds interval) {
++    return TimeBaseContract::NanosecondsToTicks(static_cast<uint64_t>(interval.count()) * 1000u);
++}
++
+ void EnsureInitializedLocked() {
+     if (g_vi.initialized) {
+         return;
+@@ -376,6 +388,7 @@ void EnsureInitializedLocked() {
+     g_vi.initialized = true;
+     g_vi.retraceInterval = IntervalForFormat(g_vi.tvFormat);
+     g_vi.lastRetrace = Clock::now();
++    g_vi.detLastRetraceTicks = DetClock::Now();
+     WriteGuestStateLocked();
+ }
+ 
+@@ -445,6 +458,13 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
+         WriteGuestStateLocked();
+     }
+ 
++    // Deterministic mode: this retrace starts a frame. Fingerprint guest memory as the last frame left
++    // it, then latch both players' input for the new one before any guest code reads it.
++    if (DetClock::Enabled()) {
++        DetHash::OnRetrace(retraceValue);
++        Bluetooth::LatchFrameInput(retraceValue);
++    }
++
+     // Wake up threads sleeping on the VI retrace queue (VIWaitForRetrace).
+     // The retrace count has been incremented and written to guest memory.
+     if (ctx) {
+@@ -518,6 +538,25 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
+ {
+     bool advancedAny = false;
+ 
++    if (DetClock::Enabled()) {
++        for (int i = 0; i < maxToProcess; ++i) {
++            {
++                std::lock_guard<std::mutex> lock(g_viMutex);
++                if (!g_vi.initialized) {
++                    return advancedAny;
++                }
++                const uint64_t due = g_vi.detLastRetraceTicks + IntervalTicks(g_vi.retraceInterval);
++                if (DetClock::Now() < due || s_inAdvanceRetrace.load()) {
++                    return advancedAny;
++                }
++                g_vi.detLastRetraceTicks = due;
++            }
++            AdvanceRetrace(ctx, Clock::now(), serviceAurora);
++            advancedAny = true;
++        }
++        return advancedAny;
++    }
++
+     for (int catchUpCount = 0; catchUpCount < maxToProcess; ++catchUpCount) {
+         Clock::time_point target;
+         auto now = Clock::now();
+@@ -596,7 +635,8 @@ void VI_HLE_PollRetrace(CpuContext* ctx) {
+ }
+ 
+ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+-    if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
++    // A wall-clock pump: in deterministic mode only the scheduler and the guest's VI calls deliver them.
++    if (DetClock::Enabled() || maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
+         return;
+     }
+ 
+@@ -620,6 +660,11 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+     OS_HLE_EndDeferredGuestCallbacks();
+ }
+ 
++uint64_t VI_HLE_DetNextRetraceTicks() {
++    std::lock_guard<std::mutex> lock(g_viMutex);
++    return g_vi.initialized ? g_vi.detLastRetraceTicks + IntervalTicks(g_vi.retraceInterval) : DetClock::kNever;
++}
++
+ void VI_HLE_WaitForNextRetracePoll() {
+     Clock::time_point retraceDeadline;
+     {
+@@ -843,6 +888,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+     struct SequenceGuard {
+         ~SequenceGuard() { s_presentSequenceActive.store(false, std::memory_order_release); }
+     } sequenceGuard;
++    if (DetClock::Enabled()) {
++        paceToRetrace = false; // the scheduler's idle wait paces; no retrace may be delivered from here
++    }
+     const auto sequenceStart = Clock::now();
+     Clock::time_point paceDeadline{};
+     bool paceThisFrame = false;
+@@ -1226,6 +1274,9 @@ extern "C" void VIGetRetraceCount_HLE_801baba4(CpuContext* ctx)
+     // callbacks on this context, and they overwrite r3, so the answer is read and returned after it:
+     // polling after setting r3 handed the caller a callback's leftover (a frame loop that waits for
+     // "the retrace count + 1" then waited for a garbage count, and the game froze on a slow PC).
++    if (DetClock::Enabled()) {
++        DetClock::ReadForGuest(); // a loop that spins on the count still reaches the next retrace
++    }
+     VI_HLE_PollRetrace(ctx);
+     uint32_t count = 0;
+     {
+@@ -1263,7 +1314,13 @@ extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
+         last = g_vi.lastRetrace;
+     }
+     const auto now = Clock::now();
+-    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - last);
++    auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - last);
++    if (DetClock::Enabled()) {
++        const uint64_t ticks = DetClock::ReadForGuest();
++        std::lock_guard<std::mutex> lock(g_viMutex);
++        elapsed = std::chrono::duration_cast<std::chrono::microseconds>(TimeBaseContract::TicksToDuration(
++            ticks > g_vi.detLastRetraceTicks ? ticks - g_vi.detLastRetraceTicks : 0));
++    }
+     uint32_t line = 0;
+     if (interval.count() > 0 && height > 0) {
+         const uint64_t scaled = static_cast<uint64_t>(elapsed.count()) * height;
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 495f5f3..0e700b3 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -118,6 +118,8 @@ static bool HasQualcommGpu() {
+ }
+ #endif
+ 
++#include "det_clock.h"
++#include "timebase_contract.h"
+ #include "abi_bridge.h"
+ #include "audio_backend.h"
+ #include "boot_race.h"
+@@ -1597,6 +1599,12 @@ int RuntimeMain(int argc, char** argv) {
+         UpdateMkwDynamicAspectSurface(auroraInfo.windowSize.native_fb_width,
+                                       auroraInfo.windowSize.native_fb_height);
+         settings_overlay::InitializeRuntimeSettings();
++        // The deterministic mode online play needs, off unless asked for: the console's clock starts at
++        // the same instant (2026-01-01) in every run.
++        if (std::getenv("NB_DET") != nullptr) {
++            DetClock::SetUnpaced(std::getenv("NB_DET_FAST") != nullptr);
++            DetClock::Enable(9497ull * 86400ull * TimeBaseContract::kTicksPerSecond);
++        }
+         if (!g_headless) {
+             SteamInputLayout::Initialize(RuntimeConfigFile::SteamInputOverrideEnabled(),
+                                          RuntimeConfigFile::SteamInputAppId());
+diff --git a/runtime/src/ppc_helpers.cpp b/runtime/src/ppc_helpers.cpp
+index b69f990..16cc5a4 100644
+--- a/runtime/src/ppc_helpers.cpp
++++ b/runtime/src/ppc_helpers.cpp
+@@ -1,3 +1,4 @@
++#include "det_clock.h"
+ #include "ppc_runtime.h"
+ // ppc_runtime.h re-exports the rest of the ISA package; the CR tier is pulled in
+ // by abi_bridge.h for generated code, so this TU asks for it directly.
+@@ -83,6 +84,9 @@ uint64_t InitialTimeBase()
+ const uint64_t g_timeBaseOrigin = InitialTimeBase();
+ 
+ uint64_t GetTimeBase() {
++    if (DetClock::Enabled()) {
++        return DetClock::ReadForGuest();
++    }
+     const auto elapsed = std::chrono::steady_clock::now() - g_timeBaseStart;
+     const auto nanoseconds =
+         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+diff --git a/runtime/tests/fiber_manager_tests.cpp b/runtime/tests/fiber_manager_tests.cpp
+index e82bd14..1aff590 100644
+--- a/runtime/tests/fiber_manager_tests.cpp
++++ b/runtime/tests/fiber_manager_tests.cpp
+@@ -827,6 +827,11 @@ void VI_HLE_PollRetrace(CpuContext*) {}
+ void VI_HLE_WaitForNextRetracePoll() { std::abort(); }
+ bool VI_HLE_IsAdvancingRetrace() { return false; }
+ void Audio_HLE_Poll(CpuContext*) {}
++// Deterministic mode stays off here: none of its events are ever asked for.
++uint64_t VI_HLE_DetNextRetraceTicks() { std::abort(); }
++uint64_t Audio_HLE_DetNextEventTicks() { std::abort(); }
++uint64_t OsHleInternal::NextSleepTimerTicks() { std::abort(); }
++uint64_t OsHleInternal::NextAlarmTicks() { std::abort(); }
+ 
+ int main()
+ {
+diff --git a/runtime/tests/fiber_support/hle_stubs.h b/runtime/tests/fiber_support/hle_stubs.h
+index e46baac..68bcac8 100644
+--- a/runtime/tests/fiber_support/hle_stubs.h
++++ b/runtime/tests/fiber_support/hle_stubs.h
+@@ -7,6 +7,8 @@ void VI_HLE_PollRetrace(CpuContext*);
+ void VI_HLE_WaitForNextRetracePoll();
+ bool VI_HLE_IsAdvancingRetrace();
+ void Audio_HLE_Poll(CpuContext*);
++uint64_t VI_HLE_DetNextRetraceTicks();
++uint64_t Audio_HLE_DetNextEventTicks();
+ bool OS_HLE_InterruptsEnabled() noexcept;
+ 
+ #define PPC_NATIVE_OVERRIDE_VOID(address, name, args, call)
