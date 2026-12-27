@@ -77,11 +77,13 @@ $oldDiscFile = Join-Path $userData 'disc.txt'   # before both discs could be kep
 $extracted = Join-Path $root 'Disc'
 # The discs the package builds. Each one has its own translation project, and the translator builds
 # it for its own column of the runtime's address table (patches/wiicompiled/second-foreign-game.patch).
-# Name is also its folder in Game\. The launcher (launcher/host/launcher.cpp) knows the same list.
+# Entry is where its main.dol starts (entry_points in its recomp.yml).
+# Name is also its folder in Game\, and Exe the game's program there. The launcher (launcher/host/launcher.cpp) knows the same list.
 # Los discos que el paquete compila: cada uno con su proyecto y su columna en la tabla del runtime.
 $supportedDiscs = @{
-    'RKDEEB' = @{ Name = 'USA'; Folder = 'projects\trauma-center-so'; GuestRegion = 3 }
-    'RKDP01' = @{ Name = 'Europe'; Folder = 'projects\trauma-center-so-europe'; GuestRegion = 4 }
+    'RKDEEB' = @{ Name = 'USA'; Exe = 'TraumaCenterSO.exe'; Folder = 'projects\trauma-center-so'; GuestRegion = 3; Entry = '0x80006124' }
+    'RKDP01' = @{ Name = 'Europe'; Exe = 'TraumaCenterSO.exe'; Folder = 'projects\trauma-center-so-europe'; GuestRegion = 4; Entry = '0x80006124' }
+    'RK2P01' = @{ Name = 'NewBlood'; Exe = 'TraumaCenterNB.exe'; Folder = 'projects\trauma-center-nb-europe'; GuestRegion = 5; Entry = '0x8000403C' }
 }
 $gameFolderNames = @($supportedDiscs.Values | ForEach-Object { $_['Name'] })
 
@@ -116,7 +118,7 @@ function Read-DiscId([string]$DiscRoot) {
 function Select-DiscImage {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
-    $dialog.Title = 'Trauma Center: Second Opinion (RKDEEB or RKDP01) - disc image / imagen del disco'
+    $dialog.Title = 'Trauma Center (RKDEEB, RKDP01 or RK2P01) - disc image / imagen del disco'
     $dialog.Filter = 'Wii disc images (*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz)|*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz|All files (*.*)|*.*'
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
         throw 'No disc image was chosen. / No se eligió la imagen del disco.'
@@ -197,8 +199,8 @@ function Expand-DiscImage([string]$Image) {
     $id = if ($newRoot) { Read-DiscId $newRoot } else { '' }
     if (-not $supportedDiscs.ContainsKey($id)) {
         Remove-Item -LiteralPath $incoming -Recurse -Force
-        throw "This disc is $id; the package is for Trauma Center: Second Opinion, USA (RKDEEB) or Europe (RKDP01). " +
-            "/ Este disco es $id; el paquete es para RKDEEB (EE. UU.) o RKDP01 (Europa)."
+        throw "This disc is $id; the package is for Trauma Center: Second Opinion, USA (RKDEEB) or Europe (RKDP01), or New Blood (RK2P01). " +
+            "/ Este disco es $id; el paquete es para RKDEEB (EE. UU.), RKDP01 (Europa) o New Blood (RK2P01)."
     }
     Set-Content -LiteralPath (Join-Path $incoming 'extracted-from.txt') -Value $source -Encoding UTF8
     $target = Join-Path $extracted $id
@@ -262,7 +264,7 @@ if ($knownDiscs.Count -eq 0 -and (Test-Path -LiteralPath $oldDiscFile -PathType 
     $knownDiscs['current'] = 'old'
 }
 if ($Game -and -not $supportedDiscs.ContainsKey($Game)) {
-    throw "-Game is RKDEEB or RKDP01. / -Game es RKDEEB o RKDP01."
+    throw "-Game is RKDEEB, RKDP01 or RK2P01. / -Game es RKDEEB, RKDP01 o RK2P01."
 }
 $rememberedId = ''
 if (-not $Disc -and $Game) {
@@ -300,13 +302,18 @@ if (-not $discRoot) {
 $gameId = Read-DiscId $discRoot
 if (-not $gameId) { $gameId = 'RKDEEB' }  # a folder without sys\boot.bin: the USA disc, as before
 if (-not $supportedDiscs.ContainsKey($gameId)) {
-    throw "This disc is $gameId; the package is for Trauma Center: Second Opinion, USA (RKDEEB) or Europe (RKDP01). " +
-        "/ Este disco es $gameId; el paquete es para RKDEEB (EE. UU.) o RKDP01 (Europa)."
+    throw "This disc is $gameId; the package is for Trauma Center: Second Opinion, USA (RKDEEB) or Europe (RKDP01), or New Blood (RK2P01). " +
+        "/ Este disco es $gameId; el paquete es para RKDEEB (EE. UU.), RKDP01 (Europa) o New Blood (RK2P01)."
 }
 # Not $disc: PowerShell names ignore case, and $Disc is the image the player chose.
 $discInfo = $supportedDiscs[$gameId]
 $projectFolder = $discInfo.Folder
 $project = Join-Path $projectFolder 'recomp.yml'
+# A package made without this disc's project cannot build it; say so before the translator does.
+# Un paquete sin el proyecto de este disco no lo puede compilar.
+if (-not (Test-Path -LiteralPath (Join-Path $workspace $project) -PathType Leaf)) {
+    throw "This package cannot build $gameId yet ($project is missing). / Este paquete todavía no compila $gameId (falta $project)."
+}
 $knownDiscs.Remove('old')
 $knownDiscs[$gameId] = $Disc
 $knownDiscs['current'] = $gameId
@@ -316,7 +323,7 @@ $mainDol = Join-Path $discRoot 'sys\main.dol'
 # Each disc's game has its own folder, so changing disc does not undo the other one's build.
 # Not $game: PowerShell names ignore case, and $Game is the parameter.
 $gameFolder = Join-Path $games $discInfo.Name
-$gameExe = Join-Path $gameFolder 'TraumaCenterSO.exe'
+$gameExe = Join-Path $gameFolder $discInfo.Exe
 Write-Host "Disc / Disco: $discRoot ($gameId, $($discInfo.Name))"
 
 # The game in Game\<disc> is current when it was built from this main.dol by this package
@@ -442,7 +449,7 @@ try {
         if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force }
         [IO.Directory]::CreateDirectory($generated) | Out-Null
         Invoke-Checked $translator @(
-            'translate-recursive', '0x80006124', '--project', $project,
+            'translate-recursive', $discInfo.Entry, '--project', $project,
             '--outdir', $functions, '--output-metadata', $metadata,
             '--production-source-bundle', $sources, '--no-function-files', '--prune-stale',
             '--threads', $translatorThreads
@@ -545,6 +552,11 @@ if (Test-Path -LiteralPath (Join-Path $games 'TraumaCenterSO.exe') -PathType Lea
 }
 [IO.Directory]::CreateDirectory($gameFolder) | Out-Null
 Copy-Item -LiteralPath (Join-Path $build 'WiiCompiled.exe') -Destination $gameExe -Force
+# New Blood's program had Second Opinion's name at first; that copy goes (if it is not running).
+$oldExe = Join-Path $gameFolder 'TraumaCenterSO.exe'
+if ($oldExe -ne $gameExe -and (Test-Path -LiteralPath $oldExe -PathType Leaf)) {
+    Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+}
 # The same files WiiCompiled's LocalBuild.ps1 puts next to the game.
 foreach ($name in @('dxcompiler.dll','dxil.dll','libc++.dll','libpng16.dll','libunwind.dll','libz.dll','libzlib1.dll',
                     'SDL3.dll','sqlite3.dll','webgpu_dawn.dll','z.dll','noshaders.zip','dsp_coef.bin','initial_pipeline_cache.db')) {

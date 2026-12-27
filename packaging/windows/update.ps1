@@ -45,7 +45,7 @@ $root = $PSScriptRoot
 $staging = Join-Path $root '.update'
 $logs = Join-Path $root 'UserData\Logs'
 $log = Join-Path $logs 'update.log'
-$repository = 'RodoLy/TraumaCenterSORecomp'
+$repository = 'RedDude/TCNewBlood-Recomp'
 
 # The launcher reads the lines as UTF-8 (the messages have accents), without a byte order mark.
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
@@ -69,7 +69,8 @@ function Write-Log([string]$Line) {
 function Get-Processor {
     <# x64 or arm64: what Launcher.exe (or the game) was built for, so the update is the same package. #>
     foreach ($file in @((Join-Path $root 'Launcher.exe'), (Join-Path $root 'Game\USA\TraumaCenterSO.exe'),
-                        (Join-Path $root 'Game\Europe\TraumaCenterSO.exe'))) {
+                        (Join-Path $root 'Game\Europe\TraumaCenterSO.exe'),
+                        (Join-Path $root 'Game\NewBlood\TraumaCenterNB.exe'))) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         $stream = [IO.File]::OpenRead($file)
         try {

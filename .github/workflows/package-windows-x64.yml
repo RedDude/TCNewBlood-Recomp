@@ -100,6 +100,12 @@ jobs:
           Copy-Item wiicompiled\RKDP01.yml (Join-Path $europe 'recomp.yml')
           Copy-Item wiicompiled\RKDP01-MAP.txt (Join-Path $europe 'MAP.txt')
           Copy-Item (Join-Path $env:LAYER 'native-europe\natives.cpp') (Join-Path $europe 'native')
+          # New Blood's project: the runtime's third foreign game column.
+          $newBlood = Join-Path $env:WIICOMPILED 'projects\trauma-center-nb-europe'
+          New-Item -ItemType Directory -Force -Path (Join-Path $newBlood 'native') | Out-Null
+          Copy-Item wiicompiled\RK2P01.yml (Join-Path $newBlood 'recomp.yml')
+          Copy-Item wiicompiled\RK2P01-MAP.txt (Join-Path $newBlood 'MAP.txt')
+          Copy-Item (Join-Path $env:LAYER 'native-new-blood\natives.cpp') (Join-Path $newBlood 'native')
           Copy-Item (Join-Path $env:LAYER 'guest_abi\*.inc') (Join-Path $env:WIICOMPILED 'runtime\include\guest_abi')
 
       # Keyed by every input of the tools, the dependencies and the precompiled archives: the pinned
@@ -109,7 +115,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\wc\Launcher\artifacts
-          key: wiicompiled-artifacts-x64-${{ env.PREPARATION_VERSION }}-${{ env.WIICOMPILED_COMMIT }}-${{ hashFiles('patches/wiicompiled/*.patch', 'third_party/RecompAchievements/**', 'config/RKDEEB/symbols.txt', 'config/RKDP01/symbols.txt', 'tools/export_wiicompiled_layer.py', 'tools/wiicompiled_coverage.py', 'wiicompiled/RKDEEB-*-addresses.txt', 'wiicompiled/RKDP01-*-addresses.txt') }}
+          key: wiicompiled-artifacts-x64-${{ env.PREPARATION_VERSION }}-${{ env.WIICOMPILED_COMMIT }}-${{ hashFiles('patches/wiicompiled/*.patch', 'third_party/RecompAchievements/**', 'config/RKDEEB/symbols.txt', 'config/RKDP01/symbols.txt', 'config/RK2P01/symbols.txt', 'tools/export_wiicompiled_layer.py', 'tools/wiicompiled_coverage.py', 'wiicompiled/RKDEEB-*-addresses.txt', 'wiicompiled/RKDP01-*-addresses.txt', 'wiicompiled/RK2P01-*-addresses.txt') }}
           # A partial match still saves the downloads; the precompiled archives are rebuilt below.
           restore-keys: |
             wiicompiled-artifacts-x64-${{ env.PREPARATION_VERSION }}-${{ env.WIICOMPILED_COMMIT }}-
@@ -197,6 +203,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $workspace 'projects') | Out-Null
           Copy-Item (Join-Path $wc 'projects\trauma-center-so') (Join-Path $workspace 'projects\trauma-center-so') -Recurse
           Copy-Item (Join-Path $wc 'projects\trauma-center-so-europe') (Join-Path $workspace 'projects\trauma-center-so-europe') -Recurse
+          Copy-Item (Join-Path $wc 'projects\trauma-center-nb-europe') (Join-Path $workspace 'projects\trauma-center-nb-europe') -Recurse
           Copy-Item (Join-Path $wc 'Launcher\NativeBuildFlags.ps1') $workspace
           Copy-Item (Join-Path $artifacts 'dependencies') (Join-Path $workspace 'Dependencies') -Recurse
           # Only the C++/WinRT headers the runtime includes, and the libraries without their

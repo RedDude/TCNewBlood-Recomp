@@ -22,7 +22,6 @@
 //   { cmd: 'openFolder' } | { cmd: 'openLog' }
 //   { cmd: 'setUiLanguage', value } | { cmd: 'minimize' } | { cmd: 'drag' } | { cmd: 'exit' }
 //   { cmd: 'update', version }               download that version and put it over this one (update.ps1)
-//   { cmd: 'seenWhatsNew', version }         that version's notes were shown: not again
 //   { cmd: 'droppedDisc' } + the dropped file  a file dropped on the window (its path goes with it)
 // Messages from the program:
 //   { type: 'state', ... }                   everything the page shows about the game (onState)
@@ -44,12 +43,12 @@ const STRINGS = {
     options: 'Options', optionsCaps: 'OPTIONS', controls: 'Controls', controlsCaps: 'CONTROLS', mods: 'Mods', modsCaps: 'MODS',
     sideNote: 'The same options are inside the game, on F10.',
     discTitle: 'Choose your disc',
-    discBody: 'Use your own copy of Trauma Center: Second Opinion for Wii. The port builds the game from it and ships nothing from the disc.',
+    discBody: 'Use your own copy of Trauma Center: Second Opinion or New Blood for Wii. The port builds the game from it and ships nothing from the disc.',
     dropHere: 'Drop your .rvz or .iso file here', browse: 'Find disc…', orDrop: 'or drop it on this plate',
     yourDiscs: 'Your discs: click one to play it.',
-    discUsa: 'Trauma Center: Second Opinion (USA)', discEurope: 'Trauma Center: Second Opinion (Europe)',
-    discUsaShort: 'USA', discEuropeShort: 'Europe', notAdded: 'Not added yet', playing: 'PLAYS NOW', built: 'PREPARED', notBuilt: 'NOT PREPARED',
-    compatible: 'Supported: the USA disc (RKDEEB) and the European one (RKDP01). Only the European disc has other languages; both can be kept.',
+    discUsa: 'Trauma Center: Second Opinion (USA)', discEurope: 'Trauma Center: Second Opinion (Europe)', discNewBlood: 'Trauma Center: New Blood (Europe)',
+    discUsaShort: 'USA', discEuropeShort: 'Europe', discNewBloodShort: 'New Blood', notAdded: 'Not added yet', playing: 'PLAYS NOW', built: 'PREPARED', notBuilt: 'NOT PREPARED',
+    compatible: 'Supported: Second Opinion, USA (RKDEEB) and Europe (RKDP01), and New Blood, Europe (RK2P01). The European discs have other languages; all can be kept.',
     private: 'Your disc never leaves your computer.', back: 'Back',
     prepTitle: 'Preparing the game', ghostProgress: 'Progress',
     prepLine1: 'The first time takes several minutes.', prepLine2: 'After that the game opens straight away.',
@@ -106,13 +105,12 @@ const STRINGS = {
     ctlFooter: 'Click a key to change it. If the new one is in use, the two swap. Also in the game: F10 > Controller.',
     listenKey: 'Press the new key for {name}. Esc cancels.', listenPad: 'Press a button on the controller for {name}. Esc cancels.',
     reserved: 'F10 opens the game\u2019s menu; choose another key.', ctlReset: 'Default keys', changeTo: 'Change {name}, now {key}',
-    wrongDisc: 'That file is not a Trauma Center: Second Opinion disc.',
+    wrongDisc: 'That file is not a supported Trauma Center disc.',
     updateNew: 'NEW VERSION', updateTo: (v) => 'Update to v' + v, updating: 'UPDATING…',
     updateLine: (from, to) => 'v' + from + '  →  v' + to,
     updateHint: (v) => 'v' + v + ' is out. It is downloaded from GitHub and put over this one: your saves and settings stay. Then the game is prepared again.',
     updatingHint: 'Downloading the new version. When it is done, the launcher closes for a moment, puts it in place and opens again.',
-    updateFailed: (e) => 'The update failed: ' + e + ' You can download it by hand from the GitHub page.',
-    whatsNew: (v) => 'WHAT\u2019S NEW IN V' + v, whatsNewClose: 'Let\u2019s operate!'
+    updateFailed: (e) => 'The update failed: ' + e + ' You can download it by hand from the GitHub page.'
   },
   es: {
     tagline: 'PORT PARA PC', language: 'Idioma', minimize: 'Minimizar', close: 'Cerrar',
@@ -120,12 +118,12 @@ const STRINGS = {
     options: 'Opciones', optionsCaps: 'OPCIONES', controls: 'Controles', controlsCaps: 'CONTROLES', mods: 'Mods', modsCaps: 'MODS',
     sideNote: 'Las mismas opciones están dentro del juego, en F10.',
     discTitle: 'Elige tu disco',
-    discBody: 'Usa tu propia copia de Trauma Center: Second Opinion para Wii. El port arma el juego a partir de ella y no trae nada del disco.',
+    discBody: 'Usa tu propia copia de Trauma Center: Second Opinion o New Blood para Wii. El port arma el juego a partir de ella y no trae nada del disco.',
     dropHere: 'Arrastra aquí el archivo .rvz o .iso', browse: 'Buscar disco…', orDrop: 'o suéltalo sobre esta placa',
     yourDiscs: 'Tus discos: haz clic en uno para jugarlo.',
-    discUsa: 'Trauma Center: Second Opinion (EE. UU.)', discEurope: 'Trauma Center: Second Opinion (Europa)',
-    discUsaShort: 'EE. UU.', discEuropeShort: 'Europa', notAdded: 'Todavía no está', playing: 'SE JUEGA', built: 'PREPARADO', notBuilt: 'SIN PREPARAR',
-    compatible: 'Compatibles: el disco de EE. UU. (RKDEEB) y el europeo (RKDP01). Solo el europeo trae otros idiomas; se pueden tener los dos.',
+    discUsa: 'Trauma Center: Second Opinion (EE. UU.)', discEurope: 'Trauma Center: Second Opinion (Europa)', discNewBlood: 'Trauma Center: New Blood (Europa)',
+    discUsaShort: 'EE. UU.', discEuropeShort: 'Europa', discNewBloodShort: 'New Blood', notAdded: 'Todavía no está', playing: 'SE JUEGA', built: 'PREPARADO', notBuilt: 'SIN PREPARAR',
+    compatible: 'Compatibles: Second Opinion de EE. UU. (RKDEEB) y de Europa (RKDP01), y New Blood de Europa (RK2P01). Los europeos traen otros idiomas; se pueden tener todos.',
     private: 'Tu disco no sale de tu computadora.', back: 'Volver',
     prepTitle: 'Preparando el juego', ghostProgress: 'Progreso',
     prepLine1: 'La primera vez tarda varios minutos.', prepLine2: 'Después el juego se abre directo.',
@@ -182,20 +180,20 @@ const STRINGS = {
     ctlFooter: 'Haz clic en una tecla para cambiarla. Si la nueva ya se usa, las dos se intercambian. También en el juego: F10 > Controller.',
     listenKey: 'Presiona la nueva tecla para {name}. Esc cancela.', listenPad: 'Presiona un botón del control para {name}. Esc cancela.',
     reserved: 'F10 abre el menú del juego; elige otra tecla.', ctlReset: 'Teclas de inicio', changeTo: 'Cambiar {name}, ahora {key}',
-    wrongDisc: 'Ese archivo no es un disco de Trauma Center: Second Opinion.',
+    wrongDisc: 'Ese archivo no es un disco de Trauma Center compatible.',
     updateNew: 'VERSIÓN NUEVA', updateTo: (v) => 'Actualizar a la v' + v, updating: 'ACTUALIZANDO…',
     updateLine: (from, to) => 'v' + from + '  →  v' + to,
     updateHint: (v) => 'Ya salió la v' + v + '. Se baja de GitHub y se pone encima de esta: tus partidas y ajustes se quedan. Después el juego se prepara otra vez.',
     updatingHint: 'Bajando la versión nueva. Al terminar, el launcher se cierra un momento, la pone en su lugar y se vuelve a abrir.',
-    updateFailed: (e) => 'No se pudo actualizar: ' + e + ' Puedes bajarla a mano de la página de GitHub.',
-    whatsNew: (v) => 'NOVEDADES DE LA V' + v, whatsNewClose: '¡A operar!'
+    updateFailed: (e) => 'No se pudo actualizar: ' + e + ' Puedes bajarla a mano de la página de GitHub.'
   }
 };
 
 // The two discs the package builds (packaging/windows/play.ps1 $supportedDiscs).
 const DISCS = [
   { id: 'RKDEEB', name: 'discUsa', short: 'discUsaShort' },
-  { id: 'RKDP01', name: 'discEurope', short: 'discEuropeShort' }
+  { id: 'RKDP01', name: 'discEurope', short: 'discEuropeShort' },
+  { id: 'RK2P01', name: 'discNewBlood', short: 'discNewBloodShort' }
 ];
 
 // The European disc's five languages, each written in its own language so a player can find theirs.
@@ -207,7 +205,7 @@ const GAME_LANGUAGES = [
 // What every option is when the game is as the original (host/launcher.cpp kOptions has the same).
 const ORIGINAL = {
   controlMode: 'mouse', pause: false, fastForward: false,
-  skipScreens: false, skipOpening: false, skipLauncher: false, skipStory: false, holdText: false, toggleText: false, readOn: false,
+  skipScreens: false, skipOpening: false, skipLauncher: false, skipStory: false, holdText: false, toggleText: false, readOn: false, readOnVoice: false,
   operations: 'original', scenes: 'bars', resolution: '1', display: 'window', showFps: false,
   gameLanguage: 'english', wiiAutoPair: true, sensorBar: 'below', irSensitivity: '3',
   // Not a change to the game: the launcher asking GitHub for a newer version, on unless turned off.
@@ -271,7 +269,8 @@ function bindName(bind) {
 // The game's mods, as in the other ports' launchers: a list of cards (a switch, the name and one line),
 // and the chosen one told in full beside it. Each is an option of Config.toml [mods] (host/launcher.cpp
 // Options) made inside the game (WiiCompiled's runtime/src/hle/game_mods), off until turned on, and the
-// same as F10 > Mods > Trauma Center. "group" is the title it is listed under.
+// same as F10 > Mods > Trauma Center. "group" is the title it is listed under. "newBlood" has what is
+// different with New Blood's disc; one with "only" is for that game alone.
 const MOD_GROUPS = { startUp: 'groupStart', story: 'groupStory' };
 const MODS = [
   { key: 'skipScreens', group: 'startUp',
@@ -282,6 +281,11 @@ const MODS = [
   { key: 'skipOpening', group: 'startUp',
     en: 'Skip the opening once seen', es: 'Saltar la apertura ya vista',
     summary: { en: 'Seen once, the title comes right away.', es: 'Ya vista, el título sale enseguida.' },
+    newBlood: {
+      en: 'Skip the opening movie', es: 'Saltar la apertura',
+      summary: { en: 'The title comes right after the logos.', es: 'El título sale después de los logos.' },
+      hint: { en: 'The opening movie is skipped when the game starts and the title comes up right away. Waiting at the title still plays it.',
+        es: 'El video de apertura se salta al iniciar el juego y el título sale enseguida. Si esperas en el título, sale como siempre.' } },
     hint: { en: 'The opening movie plays the first time, as in the original. From then on it is skipped and the title comes up right after the logos. A still stops it any time, as always.',
       es: 'El video de apertura sale la primera vez, como en el original. Desde entonces se salta y el título sale justo después de los logos. A lo sigue parando cuando quieras, como siempre.' } },
   { key: 'skipStory', group: 'story',
@@ -297,6 +301,11 @@ const MODS = [
     summary: () => state.options.toggleText
       ? { en: 'Press {key}: fast text on or off.', es: 'Toca {key}: prende o apaga.' }
       : { en: 'Hold {key}: the text flies by.', es: 'Mantén {key}: el texto pasa volando.' },
+    newBlood: {
+      ways: null,
+      summary: { en: 'Hold {key}: the text flies by.', es: 'Mantén {key}: el texto pasa volando.' },
+      hint: { en: 'The game\u2019s own fast text lasts while {key} is held and stops when you let go; in the original each press turns it on or off. The key or button is changed in Controls, on the row that says \u201cSkip text\u201d (the Wii Remote\u2019s \u2212 button).',
+        es: 'El texto rápido del propio juego dura mientras mantienes {key} y se detiene al soltarlo; en el original, cada toque lo prende o lo apaga. La tecla o el botón se cambian en Controles, en la fila que dice \u201cSaltar texto\u201d (el botón \u2212 del Wii Remote).' } },
     // The two ways it works, chosen beside it while it is on (Config.toml trauma_center_toggle_fast_text).
     // Las dos formas en que funciona, que se eligen al lado mientras está prendido.
     ways: { key: 'toggleText', list: [[false, { en: 'Hold', es: 'Mantener' }], [true, { en: 'Toggle', es: 'Tocar' }]] },
@@ -305,9 +314,24 @@ const MODS = [
   { key: 'readOn', group: 'story',
     en: 'Read without clicking', es: 'Leer sin dar clic',
     summary: { en: 'Hold the click: it reads on by itself.', es: 'Mantén el clic: avanza solo.' },
+    newBlood: {
+      en: 'Hold the click to read on', es: 'Mantener el clic para leer',
+      hint: { en: 'With the click held over the story\u2019s text, each line comes out at the game\u2019s normal speed, waits a moment once it is all there (longer for a longer line) and goes on to the next, until you let go. It does not wait for the voice. A short click works as always. It never clicks by itself in an operation or on one of the game\u2019s questions.',
+        es: 'Con el clic sostenido sobre el texto de la historia, cada línea sale a la velocidad normal del juego, espera un momento al estar completa (más si es más larga) y pasa a la siguiente, hasta que sueltas. No espera a la voz. Un clic corto funciona como siempre. Nunca hace clic solo en una operación ni en las preguntas del juego.' } },
     hint: { en: 'With the click held over the story\u2019s text, each line comes out at the game\u2019s normal speed, waits a moment once it is all there (longer for a longer line) and goes on to the next by itself, until you let go. A short click works as always. The middle button is \u2212 there, for the fast text. It never clicks by itself in an operation or on one of the game\u2019s questions.',
-      es: 'Con el clic sostenido sobre el texto de la historia, cada línea sale a la velocidad normal del juego, espera un momento al estar completa (más si es más larga) y pasa sola a la siguiente, hasta que sueltas. Un clic corto funciona como siempre. Ahí el botón central es \u2212, para el texto rápido. Nunca hace clic solo en una operación ni en las preguntas del juego.' } }
+      es: 'Con el clic sostenido sobre el texto de la historia, cada línea sale a la velocidad normal del juego, espera un momento al estar completa (más si es más larga) y pasa sola a la siguiente, hasta que sueltas. Un clic corto funciona como siempre. Ahí el botón central es \u2212, para el texto rápido. Nunca hace clic solo en una operación ni en las preguntas del juego.' } },
+  { key: 'readOnVoice', group: 'story', only: 'RK2P01',
+    en: 'Go on when the voice ends', es: 'Avanzar al terminar la voz',
+    summary: { en: 'Nothing to hold: it follows the voice.', es: 'Sin mantener nada: sigue a la voz.' },
+    hint: { en: 'In the story, as soon as the voice finishes a line the next one comes, with nothing to press or hold. A line without a voice waits long enough to be read. A click still goes on sooner. It never goes on by itself in an operation or at one of the game\u2019s questions.',
+      es: 'En la historia, en cuanto la voz termina una línea sale la siguiente, sin presionar ni mantener nada. Una línea sin voz espera lo suficiente para leerla. Un clic sigue avanzando antes. Nunca avanza solo en una operación ni en las preguntas del juego.' } }
 ];
+
+// The mods of the game that plays now, in its own words.
+function gameMods() {
+  const newBlood = state.current === 'RK2P01';
+  return MODS.filter((m) => !m.only || m.only === state.current).map((m) => (newBlood && m.newBlood ? Object.assign({}, m, m.newBlood) : m));
+}
 
 // ---------------------------------------------------------------------------------------------
 // What the page knows. The program sends the game's part in a 'state' message.
@@ -315,7 +339,7 @@ const MODS = [
 const state = {
   lang: 'en', screen: null, previous: 'ready', version: '',
   status: 'notPrepared',  // 'ready' | 'notPrepared' | 'preparing'
-  discs: { RKDEEB: null, RKDP01: null }, current: null,
+  discs: { RKDEEB: null, RKDP01: null, RK2P01: null }, current: null,
   stage: 0, fraction: 0, error: '', failed: false,
   options: Object.assign({}, ORIGINAL),
   controls: { keys: {}, pad: {} },
@@ -326,10 +350,7 @@ const state = {
   // Started by RecompLauncher, which updates the game itself: then the page does not look for updates.
   recompLauncher: false,
   // A newer release: { version, status: 'available' | 'downloading' | 'failed', fraction, error }.
-  update: null,
-  // After an update the program says which version's notes to show (whatsNewFor); the page reads
-  // them from GitHub (whatsNew: { version, notes }) and shows them until they are closed.
-  whatsNewFor: null, whatsNew: null
+  update: null
 };
 
 let send = () => {};
@@ -362,7 +383,7 @@ function renderSide() {
     const done = i < stage && !(stage === 3 && i === 2);
     const cls = i === stage ? 'active' : (done ? 'done' : '');
     return '<div class="step ' + cls + '"><span class="dot"></span><span class="label">' + label + '</span>' +
-      (done ? '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><polyline points="2,7.5 5.5,11 12,3" fill="none" stroke="#7BE05E" stroke-width="2.2"/></svg>' : '') + '</div>';
+      (done ? '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><polyline points="2,7.5 5.5,11 12,3" fill="none" stroke="#FF5A5F" stroke-width="2.2"/></svg>' : '') + '</div>';
   }).join('');
   const current = now === 'options' ? w.options : now === 'controls' ? w.controls : now === 'mods' ? w.mods : names[stage];
   const gear = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 1.8 v2.6 M10 15.6 v2.6 M1.8 10 h2.6 M15.6 10 h2.6 M4.2 4.2 l1.8 1.8 M14 14 l1.8 1.8 M4.2 15.8 l1.8 -1.8 M14 6 l1.8 -1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
@@ -405,7 +426,7 @@ function renderDisc() {
   return '<div class="stack' + (anyKnown ? ' compact' : '') + '">' +
     '<div class="head-row"><h1>' + w.discTitle + '</h1>' + back + '</div><p class="body-text">' + w.discBody + '</p>' +
     '<div class="plate' + (state.dropping ? ' drop-target' : '') + '" id="dropPlate" style="max-width:600px"><div class="inner disc-plate">' +
-    '<svg aria-hidden="true" width="64" height="64" viewBox="0 0 72 72" style="flex-shrink:0"><path d="M36 4 L64 20 L64 52 L36 68 L8 52 L8 20 Z" fill="#C8FCFB" stroke="#141418" stroke-width="2.5"/><circle cx="36" cy="36" r="14" fill="none" stroke="#141418" stroke-width="2.5"/><circle cx="36" cy="36" r="3.5" fill="#141418"/></svg>' +
+    '<svg aria-hidden="true" width="64" height="64" viewBox="0 0 72 72" style="flex-shrink:0"><path d="M36 4 L64 20 L64 52 L36 68 L8 52 L8 20 Z" fill="#DFFBD2" stroke="#141418" stroke-width="2.5"/><circle cx="36" cy="36" r="14" fill="none" stroke="#141418" stroke-width="2.5"/><circle cx="36" cy="36" r="3.5" fill="#141418"/></svg>' +
     '<div style="display:flex;flex-direction:column;gap:10px"><div class="title">' + w.dropHere + '</div>' +
     '<div class="actions"><button class="ring-button big" data-cmd="chooseDisc">' + w.browse + '</button><span class="or">' + w.orDrop + '</span></div></div></div></div>' +
     (anyKnown ? '<div class="notes"><span>' + w.yourDiscs + '</span></div><div class="disc-list">' + cards + '</div>' : '') +
@@ -499,7 +520,7 @@ function toggle(key, label, extra = {}) {
 
 function renderOptions() {
   const w = t(), o = state.options;
-  const europe = state.current === 'RKDP01';
+  const europe = state.current === 'RKDP01' || state.current === 'RK2P01';
   const sceneNote = o.scenes === 'zoom' ? w.noteZoom : (o.scenes === 'stretch' ? w.noteStretch : w.noteBars);
   const language = GAME_LANGUAGES.find((l) => l[0] === o.gameLanguage) || GAME_LANGUAGES[0];
   const left =
@@ -530,7 +551,7 @@ function renderOptions() {
 
 // The Mods screen: the cards on the left, grouped, and the chosen mod in full on the right.
 function modSwitch(on, i) {
-  return '<button class="mod-switch" role="switch" aria-checked="' + on + '" aria-label="' + esc(MODS[i][state.lang]) + '" data-mod-toggle="' + i + '">' +
+  return '<button class="mod-switch" role="switch" aria-checked="' + on + '" aria-label="' + esc(gameMods()[i][state.lang]) + '" data-mod-toggle="' + i + '">' +
     '<span class="knob"></span></button>';
 }
 
@@ -560,22 +581,22 @@ function modCard(m, i) {
 }
 
 function renderMods() {
-  const w = t();
-  state.modSel = Math.max(0, Math.min(MODS.length - 1, state.modSel));
+  const w = t(), mods = gameMods();
+  state.modSel = Math.max(0, Math.min(mods.length - 1, state.modSel));
   let cards = '';
-  MODS.forEach((m, i) => {
-    if (i === 0 || MODS[i - 1].group !== m.group) cards += '<div class="group' + (i ? ' spaced' : '') + '">' + w[MOD_GROUPS[m.group]] + '</div>';
+  mods.forEach((m, i) => {
+    if (i === 0 || mods[i - 1].group !== m.group) cards += '<div class="group' + (i ? ' spaced' : '') + '">' + w[MOD_GROUPS[m.group]] + '</div>';
     cards += modCard(m, i);
   });
-  const m = MODS[state.modSel], on = isOn(m.key);
+  const m = mods[state.modSel], on = isOn(m.key);
   const details = '<div class="mod-details"><div class="mod-title"><span>' + esc(m[state.lang]) + '</span>' +
     '<span class="mod-chip' + (on ? ' on' : '') + '">' + (on ? w.modOn : w.modOff) + '</span></div>' +
-    '<svg aria-hidden="true" width="100%" height="16" viewBox="0 0 300 16" preserveAspectRatio="none"><polyline points="0,8 170,8 178,8 184,1 191,15 198,0 205,11 211,8 300,8" fill="none" stroke="#3CCFCB" stroke-width="1.6"/></svg>' +
+    '<svg aria-hidden="true" width="100%" height="16" viewBox="0 0 300 16" preserveAspectRatio="none"><polyline points="0,8 170,8 178,8 184,1 191,15 198,0 205,11 211,8 300,8" fill="none" stroke="#55C43C" stroke-width="1.6"/></svg>' +
     (m.ways && on ? '<div class="mod-ways">' + choices(m.ways.key, m.ways.list.map(([value, label]) => [value, esc(label[state.lang])])) + '</div>' : '') +
     '<p class="mod-hint">' + esc(modWords(m.hint)) + '</p></div>';
-  const count = MODS.filter((x) => isOn(x.key)).length;
+  const count = mods.filter((x) => isOn(x.key)).length;
   return '<div class="stack tight">' +
-    '<div class="head-row"><h1 class="caps">' + w.modsCaps + '</h1><span class="mods-count">' + w.modsOn(count, MODS.length) + '</span>' +
+    '<div class="head-row"><h1 class="caps">' + w.modsCaps + '</h1><span class="mods-count">' + w.modsOn(count, mods.length) + '</span>' +
     '<span style="flex:1"></span><button class="ring-button" data-go="back">' + w.doneButton + '</button></div>' +
     '<div class="plate small"><div class="inner mods"><div class="mod-list">' + cards + '</div>' + details + '</div></div>' +
     '<div class="footer"><span class="text">: ' + w.modsFooter + '</span></div></div>';
@@ -583,7 +604,8 @@ function renderMods() {
 
 function toggleMod(i) {
   state.modSel = i;
-  setOption(MODS[i].key, !isOn(MODS[i].key));
+  const key = gameMods()[i].key;
+  setOption(key, !isOn(key));
 }
 
 function keyName(scancode) {
@@ -628,7 +650,7 @@ function renderControls() {
     const stateWord = { idle: w.wiiIdle, searching: w.wiiSearching, connected: w.wiiConnected, failed: w.wiiFailed }[wii.state];
     const detail = !wii.bluetooth ? w.detailNoBluetooth
       : { idle: w.detailIdle, searching: w.detailSearching, connected: w.detailConnected, failed: w.detailFailed }[wii.state];
-    const led = wii.state === 'connected' ? '#3CCFCB' : '#8C8C96';
+    const led = wii.state === 'connected' ? '#55C43C' : '#8C8C96';
     panel = '<div class="column" style="gap:9px"><div class="group">' + w.wiiRemoteCaps + '</div>' +
       '<div class="wii-status"><svg aria-hidden="true" width="26" height="66" viewBox="0 0 26 66" style="flex-shrink:0"><rect x="2" y="2" width="22" height="62" rx="7" fill="#FFFFFF" stroke="#141418" stroke-width="2"/><path d="M13 9 v10 M8 14 h10" stroke="#141418" stroke-width="3" stroke-linecap="round"/><circle cx="13" cy="28" r="4" fill="none" stroke="#141418" stroke-width="2"/><circle cx="13" cy="46" r="2" fill="#141418"/><circle cx="13" cy="53" r="2" fill="#141418"/><circle cx="9" cy="59" r="1" fill="' + led + '"/><circle cx="13" cy="59" r="1" fill="#8C8C96"/><circle cx="17" cy="59" r="1" fill="#8C8C96"/></svg>' +
       '<div style="display:flex;flex-direction:column;gap:4px;min-width:0"><span class="state ' + wii.state + '">' + stateWord + '</span><span class="detail">' + detail + '</span></div></div>' +
@@ -683,9 +705,6 @@ function render() {
   const now = screen();
   const html = { disc: renderDisc, preparing: renderPreparing, ready: renderReady, options: renderOptions, controls: renderControls, mods: renderMods }[now]();
   document.getElementById('screen').innerHTML = html;
-  const news = document.getElementById('whatsNew');
-  news.hidden = !state.whatsNew;
-  news.innerHTML = state.whatsNew ? whatsNewWindow() : '';
 }
 
 let toastTimer = 0;
@@ -802,8 +821,6 @@ document.addEventListener('click', (event) => {
     toggleMod(Number(d.modToggle));
   } else if (d.update) {
     startUpdate();
-  } else if (d.closeNews) {
-    closeWhatsNew();
   } else if (d.cmd) {
     const cmd = d.cmd;
     if (cmd === 'play' || cmd === 'rebuild' || cmd === 'prepare') { state.failed = false; state.error = ''; }
@@ -841,22 +858,14 @@ window.addEventListener('keyup', (event) => {
 
 // On the Mods screen, ↑ and ↓ choose a mod and Enter turns it on or off.
 window.addEventListener('keydown', (event) => {
-  if (screen() !== 'mods' || state.whatsNew) return;
+  if (screen() !== 'mods') return;
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
     event.preventDefault();
-    state.modSel = Math.max(0, Math.min(MODS.length - 1, state.modSel + (event.key === 'ArrowUp' ? -1 : 1)));
+    state.modSel = Math.max(0, Math.min(gameMods().length - 1, state.modSel + (event.key === 'ArrowUp' ? -1 : 1)));
     render();
   } else if (event.key === 'Enter' && !(document.activeElement && document.activeElement.closest('button'))) {
     event.preventDefault();
     toggleMod(state.modSel);
-  }
-});
-
-// The new version's notes close with Enter or Esc too.
-window.addEventListener('keydown', (event) => {
-  if (state.whatsNew && (event.key === 'Enter' || event.key === 'Escape')) {
-    event.preventDefault();
-    closeWhatsNew();
   }
 });
 
@@ -893,7 +902,6 @@ function onState(message) {
   state.languageChosen = true;
   state.version = message.version || '';
   state.recompLauncher = !!message.recompLauncher;
-  state.whatsNewFor = message.whatsNewFor || null;
   const wasPreparing = state.status === 'preparing';
   state.status = message.status;
   state.discs = message.discs || state.discs;
@@ -913,7 +921,6 @@ function onMessage(message) {
   if (message.type === 'state') {
     onState(message);
     lookForUpdate();
-    lookForNotes();
   } else if (message.type === 'update') {
     if (!state.update) return;
     if (message.error) Object.assign(state.update, { status: 'failed', error: message.error });
@@ -952,10 +959,9 @@ function onMessage(message) {
 // folder and opens the launcher again. Without internet nothing shows.
 //
 // Versiones nuevas, como en el port de Animal Parade: al abrir, la página pregunta a GitHub por el
-// release más nuevo y lo ofrece; el programa lo baja y lo pone encima. Después de actualizar, salen
-// una vez las novedades de esa versión (el texto de su release).
+// release más nuevo y lo ofrece; el programa lo baja y lo pone encima.
 
-const RELEASES = 'https://api.github.com/repos/RodoLy/TraumaCenterSORecomp/releases/';
+const RELEASES = 'https://api.github.com/repos/RedDude/TCNewBlood-Recomp/releases/';
 const isVersion = (text) => /^\d+(\.\d+)+$/.test(text);
 // version.txt says "v0.1.2"; GitHub's tags too, and the comparisons use the numbers alone.
 const bareVersion = () => String(state.version || '').replace(/^v/, '').split(' ')[0];
@@ -967,16 +973,16 @@ function newer(a, b) {
   return false;
 }
 
-// A release from GitHub ('latest' or 'tags/v0.1.2'), or null. The pretend program at the end of
-// this file answers this itself.
-let getRelease = (which) => fetch(RELEASES + which, { headers: { Accept: 'application/vnd.github+json' } })
+// The newest release on GitHub, or null. The pretend program at the end of this file answers this
+// itself.
+let getNewestRelease = () => fetch(RELEASES + 'latest', { headers: { Accept: 'application/vnd.github+json' } })
   .then((answer) => (answer.ok ? answer.json() : null)).catch(() => null);
 
 let lookedForUpdate = false;
 function lookForUpdate() {
   if (lookedForUpdate || !isOn('checkUpdates') || state.recompLauncher || !isVersion(bareVersion())) return;
   lookedForUpdate = true;
-  getRelease('latest').then((release) => {
+  getNewestRelease().then((release) => {
     const version = release && !release.draft && String(release.tag_name || '').replace(/^v/, '');
     if (version && isVersion(version) && newer(version, bareVersion())) {
       state.update = { version, status: 'available', fraction: 0, error: '' };
@@ -993,65 +999,6 @@ function startUpdate() {
   render();
 }
 
-// This version's notes, once, after an update. Without internet they show the next time the
-// launcher opens with internet.
-let lookedForNotes = false;
-function lookForNotes() {
-  const version = state.whatsNewFor;
-  if (lookedForNotes || !version || !isVersion(version) || !isOn('checkUpdates')) return;
-  lookedForNotes = true;
-  getRelease('tags/v' + version).then((release) => {
-    if (release && release.body && newsItems(release.body, 'en').length) {
-      state.whatsNew = { version, notes: release.body };
-      render();
-    }
-  });
-}
-
-// The "What's new" list of the release notes (docs/releases/vX.md, the release's text): the bullets
-// under "### What's new" in the English part, or under "### Qué hay de nuevo" in the Spanish one
-// (which starts at "### Español").
-function newsItems(notes, lang) {
-  const spanish = notes.indexOf('### Español');
-  const part = lang === 'es' && spanish >= 0 ? notes.slice(spanish) : notes.slice(0, spanish >= 0 ? spanish : undefined);
-  const lines = part.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^(#+\s*)?(What's new|Qué hay de nuevo)/i.test(line.trim()));
-  if (start < 0) return [];
-  const items = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^\s*[-*]\s+/.test(line)) items.push(line.replace(/^\s*[-*]\s+/, ''));
-    else if (items.length && /^\s{2,}\S/.test(line)) items[items.length - 1] += ' ' + line.trim();
-    else if (items.length && line.trim()) break;
-  }
-  return items;
-}
-
-// The little Markdown the notes use: **bold**, *italics*, `code` and [links](...) (shown as their text).
-function inlineMarkdown(text) {
-  return esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>')
-    .replace(/`(.+?)`/g, '<code>$1</code>').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-}
-
-function whatsNewWindow() {
-  const w = t(), items = newsItems(state.whatsNew.notes || '', state.lang);
-  return '<div class="plate news" role="dialog" aria-modal="true" aria-labelledby="newsTitle"><div class="inner">' +
-    '<h1 class="caps" id="newsTitle">' + esc(w.whatsNew(state.whatsNew.version)) + '</h1>' +
-    '<svg aria-hidden="true" width="100%" height="22" viewBox="0 0 560 22" preserveAspectRatio="none"><polyline points="0,11 330,11 342,11 350,2 360,20 370,0 380,15 388,11 560,11" fill="none" stroke="#3CCFCB" stroke-width="2"/></svg>' +
-    '<div class="news-list">' + items.map((item) => '<div class="news-item"><span class="dot"></span><span>' + inlineMarkdown(item) + '</span></div>').join('') + '</div>' +
-    '<div class="news-foot"><button class="ring-button big" data-close-news="1">' + esc(w.whatsNewClose) + '</button></div></div></div>';
-}
-
-// Closed: the program remembers this version's notes were seen, so they show only once. The game
-// was built by the version before, so it is prepared now, as after choosing a disc.
-function closeWhatsNew() {
-  if (!state.whatsNew) return;
-  send({ cmd: 'seenWhatsNew', version: state.whatsNew.version });
-  state.whatsNew = null;
-  const known = state.current && state.discs[state.current];
-  if (known && !known.built && state.status !== 'preparing') send({ cmd: 'prepare' });
-  render();
-}
-
 // ---------------------------------------------------------------------------------------------
 // The program around the page, or, without it, a pretend one.
 
@@ -1060,11 +1007,10 @@ if (window.chrome && window.chrome.webview) {
   send = (message) => window.chrome.webview.postMessage(message);
 } else {
   // Without the program: a disc, a preparation that takes a few seconds, a Wii Remote that answers.
-  // index.html#update pretends a newer version is out; choosing it shows that version's notes.
-  const updated = location.hash === '#news';
+  // index.html#update pretends a newer version is out.
   const pretend = {
-    status: 'notPrepared', version: updated ? 'v0.1.2' : 'v0.1.1', whatsNewFor: updated ? '0.1.2' : null, uiLanguage: navigator.language.startsWith('es') ? 'es' : 'en',
-    discs: { RKDEEB: null, RKDP01: null }, current: null, options: Object.assign({}, ORIGINAL),
+    status: 'notPrepared', version: 'v0.1.0', uiLanguage: navigator.language.startsWith('es') ? 'es' : 'en',
+    discs: { RKDEEB: null, RKDP01: null, RK2P01: null }, current: null, options: Object.assign({}, ORIGINAL),
     controls: {
       keys: { a: 44, b: 225, x: 30, y: 31, start: 19, z: 224, l: 20, r: 8, up: 82, down: 81, left: 80, right: 79,
         stickUp: 26, stickDown: 22, stickLeft: 4, stickRight: 7 },
@@ -1074,18 +1020,7 @@ if (window.chrome && window.chrome.webview) {
     wii: { bluetooth: true, paired: false }
   };
   const reply = (message) => setTimeout(() => onMessage(message), 30);
-  const notes = [
-    '## Trauma Center: Second Opinion port v0.1.2', '', '### What\'s new', '',
-    '- **Pretend notes:** this list is what the release on GitHub says under "What\'s new".',
-    '- A second line, long enough to wrap, to see how the list looks when an item takes more than one line in the window.',
-    '- A third one.', '', '### Español', '', '### Qué hay de nuevo', '',
-    '- **Notas de prueba:** esta lista es lo que dice el release de GitHub en "Qué hay de nuevo".',
-    '- Una segunda línea, lo bastante larga para ocupar dos renglones y ver cómo se ve la lista en la ventana.',
-    '- Una tercera.'
-  ].join('\n');
-  getRelease = (which) => Promise.resolve(
-    which === 'latest' ? (location.hash === '#update' ? { tag_name: 'v0.1.2', draft: false } : null)
-      : which === 'tags/v0.1.2' ? { tag_name: 'v0.1.2', body: notes } : null);
+  getNewestRelease = () => Promise.resolve(location.hash === '#update' ? { tag_name: 'v0.1.1', draft: false } : null);
   const sendState = () => reply(Object.assign({ type: 'state' }, JSON.parse(JSON.stringify(pretend))));
   let timer = 0;
   const prepare = (start) => {
@@ -1111,8 +1046,9 @@ if (window.chrome && window.chrome.webview) {
     switch (message.cmd) {
       case 'hello': sendState(); break;
       case 'chooseDisc': {
-        const id = pretend.discs.RKDEEB ? 'RKDP01' : 'RKDEEB';
-        pretend.discs[id] = { path: id === 'RKDEEB' ? 'C:\\Games\\Trauma Center - Second Opinion (USA).rvz' : 'C:\\Games\\Trauma Center - Second Opinion (Europe).rvz', built: false };
+        const [id, file] = !pretend.discs.RK2P01 ? ['RK2P01', 'New Blood (Europe)']
+          : pretend.discs.RKDEEB ? ['RKDP01', 'Second Opinion (Europe)'] : ['RKDEEB', 'Second Opinion (USA)'];
+        pretend.discs[id] = { path: 'C:\\Games\\Trauma Center - ' + file + '.rvz', built: false };
         pretend.current = id;
         prepare(false);
         break;
@@ -1136,11 +1072,10 @@ if (window.chrome && window.chrome.webview) {
         const download = setInterval(() => {
           at = Math.min(1, at + 0.07);
           reply({ type: 'update', fraction: at, error: '' });
-          if (at >= 1) { clearInterval(download); setTimeout(() => { location.hash = 'news'; location.reload(); }, 600); }
+          if (at >= 1) { clearInterval(download); setTimeout(() => { location.hash = ''; location.reload(); }, 600); }
         }, 150);
         break;
       }
-      case 'seenWhatsNew': pretend.whatsNewFor = null; break;
       default: break;
     }
   };

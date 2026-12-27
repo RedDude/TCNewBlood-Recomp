@@ -7,7 +7,7 @@
 //   hello          send the page what it shows: the discs, which one plays, the settings
 //   chooseDisc     ask for a disc image and prepare it: play.ps1 -NoStart -Disc <image>
 //   selectDisc     play the other remembered disc from now on (UserData\discs.txt "current")
-//   play           prepare (quick when nothing changed), then start Game\<disc>\TraumaCenterSO.exe
+//   play           prepare (quick when nothing changed), then start the game in Game\<disc>
 //   prepare, rebuild, cancel
 //   setOption      write one setting to UserData\Config.toml (kOptions)
 //   resetOptions   every setting back to the original game
@@ -16,7 +16,7 @@
 //   pairWii        look for a Wii Remote in pairing mode and pair it with Windows (PairWiiRemote)
 //   openFolder, openLog, setUiLanguage, minimize, drag, exit
 //   update         download a newer version with update.ps1, then close so that it can be put in
-//                  place (StartUpdate); seenWhatsNew: the new version's notes were shown
+//                  place (StartUpdate)
 // A disc image dropped on the window comes from the page with its message and is taken as the disc
 // chosen (DroppedFilePath); on an old WebView2, WebView2 opens it instead and that is caught
 // (OnNavigationStarting).
@@ -189,8 +189,11 @@ void WriteText(const fs::path& path, const std::string& text) {
 struct DiscKind {
     const wchar_t* id;
     const wchar_t* folder;  // in Game\ (play.ps1 $supportedDiscs Name)
+    const wchar_t* exe;     // the game's program there (Exe)
 };
-const DiscKind kDiscs[] = {{L"RKDEEB", L"USA"}, {L"RKDP01", L"Europe"}};
+const DiscKind kDiscs[] = {{L"RKDEEB", L"USA", L"TraumaCenterSO.exe"},
+                           {L"RKDP01", L"Europe", L"TraumaCenterSO.exe"},
+                           {L"RK2P01", L"NewBlood", L"TraumaCenterNB.exe"}};
 
 const DiscKind* FindDisc(const std::wstring& id) {
     for (const auto& disc : kDiscs) if (id == disc.id) return &disc;
@@ -198,7 +201,7 @@ const DiscKind* FindDisc(const std::wstring& id) {
 }
 
 fs::path DiscListPath() { return UserData() / L"discs.txt"; }
-fs::path GameExe(const DiscKind& disc) { return Root() / L"Game" / disc.folder / L"TraumaCenterSO.exe"; }
+fs::path GameExe(const DiscKind& disc) { return Root() / L"Game" / disc.folder / disc.exe; }
 
 struct DiscList {
     std::map<std::wstring, std::wstring> entries;  // "current" and the game IDs
@@ -355,19 +358,23 @@ struct Option {
     const char* section;
     const char* key;
     std::vector<std::pair<const char*, const char*>> values;
+    // New Blood's own key, where it has one: its mods are others (new_blood_comfort.cpp). An empty
+    // key, here or above, is an option that game does not have.
+    const char* newBloodKey = nullptr;
 };
 
 const std::vector<Option>& Options() {
     static const std::vector<Option> options = {
         {"pause", "controls", "pause_when_unfocused", {{"false", "false"}, {"true", "true"}}},
         {"fastForward", "speed", "hold_to_fast_forward", {{"false", "false"}, {"true", "true"}}},
-        {"skipScreens", "mods", "trauma_center_skip_start_screens", {{"false", "false"}, {"true", "true"}}},
-        {"skipOpening", "mods", "trauma_center_skip_seen_opening", {{"false", "false"}, {"true", "true"}}},
+        {"skipScreens", "mods", "trauma_center_skip_start_screens", {{"false", "false"}, {"true", "true"}}, "new_blood_skip_startup_screens"},
+        {"skipOpening", "mods", "trauma_center_skip_seen_opening", {{"false", "false"}, {"true", "true"}}, "new_blood_skip_opening"},
         {"skipLauncher", "launcher", "skip_launcher", {{"false", "false"}, {"true", "true"}}},
-        {"skipStory", "mods", "trauma_center_skip_story_first_time", {{"false", "false"}, {"true", "true"}}},
-        {"holdText", "mods", "trauma_center_hold_to_skip_text", {{"false", "false"}, {"true", "true"}}},
-        {"toggleText", "mods", "trauma_center_toggle_fast_text", {{"false", "false"}, {"true", "true"}}},
-        {"readOn", "mods", "trauma_center_hold_click_to_read_on", {{"false", "false"}, {"true", "true"}}},
+        {"skipStory", "mods", "trauma_center_skip_story_first_time", {{"false", "false"}, {"true", "true"}}, "new_blood_skip_story_first_time"},
+        {"holdText", "mods", "trauma_center_hold_to_skip_text", {{"false", "false"}, {"true", "true"}}, "new_blood_hold_to_skip_text"},
+        {"toggleText", "mods", "trauma_center_toggle_fast_text", {{"false", "false"}, {"true", "true"}}, ""},
+        {"readOn", "mods", "trauma_center_hold_click_to_read_on", {{"false", "false"}, {"true", "true"}}, "new_blood_read_on"},
+        {"readOnVoice", "mods", "", {{"false", "false"}, {"true", "true"}}, "new_blood_read_on_voice"},
         {"operations", "video", "widescreen", {{"original", "false"}, {"wide", "true"}}},
         {"scenes", "video", "drawn_scenes", {{"bars", "\"bars\""}, {"zoom", "\"zoom\""}, {"stretch", "\"stretch\""}}},
         {"resolution", "video", "resolution_multiplier", {{"1", "1.0"}, {"2", "2.0"}, {"3", "3.0"}, {"4", "4.0"}, {"0", "0.0"}}},
@@ -397,9 +404,23 @@ bool SameValue(const std::string& a, const std::string& b) {
     return endA != a.c_str() && *endA == '\0' && endB != b.c_str() && *endB == '\0' && x == y;
 }
 
+// The option's key in Config.toml for the game that plays now, or nothing where it does not have it.
+std::string CurrentKey(const Option& option) {
+    const DiscKind* disc = DiscList::Load().Current();
+    const bool newBlood = disc && std::wstring(disc->id) == L"RK2P01";
+    return newBlood && option.newBloodKey ? option.newBloodKey : option.key;
+}
+
+// An option as in the original game, for every game that has it.
+void SetOriginal(ConfigFile& config, const Option& option) {
+    for (const char* key : {option.key, option.newBloodKey}) {
+        if (key && *key) config.Set(option.section, key, option.values.front().second);
+    }
+}
+
 // The page's choice for an option, from its line in Config.toml.
 std::string PageChoice(const Option& option, const ConfigFile& config) {
-    const auto found = config.Get(option.section, option.key);
+    const auto found = config.Get(option.section, CurrentKey(option));
     if (found) {
         for (const auto& [page, toml] : option.values) {
             if (SameValue(*found, Unquoted(toml))) return page;
@@ -438,9 +459,11 @@ bool SetOption(const std::string& page, const std::string& value) {
     }
     for (const auto& option : Options()) {
         if (page != option.page) continue;
+        const std::string key = CurrentKey(option);
+        if (key.empty()) return false;
         for (const auto& [choice, toml] : option.values) {
             if (value != choice) continue;
-            config.Set(option.section, option.key, toml);
+            config.Set(option.section, key, toml);
             config.Save();
             return true;
         }
@@ -454,7 +477,7 @@ void ResetOptions() {
     SetControlMode(config, "mouse");
     for (const auto& option : Options()) {
         if (std::string(option.page) == "gameLanguage") continue;
-        config.Set(option.section, option.key, option.values.front().second);
+        SetOriginal(config, option);
     }
     config.Save();
 }
@@ -490,11 +513,9 @@ bool IsVersion(const std::string& text) {
 void WriteFirstConfig() {
     if (fs::exists(ConfigPath())) return;
     ConfigFile config;
-    for (const auto& option : Options()) config.Set(option.section, option.key, option.values.front().second);
+    for (const auto& option : Options()) SetOriginal(config, option);
     config.Set("controls", "mode", "\"mouse\"");
     config.Set("launcher", "language", "\"en\"");
-    // A new install has nothing new to show: a version's notes show after updating to it.
-    if (IsVersion(BareVersion())) config.Set("launcher", "notes_seen", "\"" + BareVersion() + "\"");
     config.Save();
 }
 
@@ -1033,7 +1054,7 @@ int PrepareWithoutWindow(const std::wstring& disc) {
     fs::remove(PreparedMark(), ignored);
     const std::wstring arguments = disc.empty() ? CurrentDiscArgument() : L"-Disc \"" + disc + L"\"";
     if (arguments.empty()) {
-        out.Line(L"wrong-input game Choose your disc image of Trauma Center: Second Opinion, USA or Europe.");
+        out.Line(L"wrong-input game Choose your disc image of Trauma Center: Second Opinion (USA or Europe) or New Blood (Europe).");
         return 2;
     }
     out.Line(L"progress 0 Checking the game");
@@ -1315,11 +1336,6 @@ std::wstring StateJson() {
     json << L"},\"version\":" << JsonString(version.empty() ? L"dev" : version);
     // RecompLauncher updates the game itself, so then the page does not look for new versions.
     json << L",\"recompLauncher\":" << (StartedByRecompLauncher() ? L"true" : L"false");
-    // After an update (the version whose notes were last shown is another one), the page shows this
-    // version's notes once.
-    const std::string bare = BareVersion();
-    if (IsVersion(bare) && config.Get("launcher", "notes_seen").value_or("") != bare)
-        json << L",\"whatsNewFor\":" << JsonString(Wide(bare));
     json << L",\"uiLanguage\":" << JsonString(Wide(config.Get("launcher", "language").value_or("en")));
     json << L",\"options\":{\"controlMode\":" << JsonString(Wide(ControlModeChoice(config)));
     for (const auto& option : Options()) json << L",\"" << Wide(option.page) << L"\":" << JsonString(Wide(PageChoice(option, config)));
@@ -1350,7 +1366,7 @@ void ChooseDisc() {
     dialog.lpstrFilter = L"Wii disc image (*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz)\0*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz\0All files\0*.*\0";
     dialog.lpstrFile = file;
     dialog.nMaxFile = static_cast<DWORD>(std::size(file));
-    dialog.lpstrTitle = L"Trauma Center: Second Opinion (RKDEEB, RKDP01)";
+    dialog.lpstrTitle = L"Trauma Center (RKDEEB, RKDP01, RK2P01)";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&dialog)) PrepareDisc(file);
 }
@@ -1504,14 +1520,6 @@ void OnPageMessage(const std::wstring& json) {
         config.Save();
     } else if (cmd == L"update") {
         if (!g_prep.running) StartUpdate(Utf8(message[L"version"]));
-    } else if (cmd == L"seenWhatsNew") {
-        // The page closed the new version's notes: they do not show again.
-        const std::string version = Utf8(message[L"version"]);
-        if (IsVersion(version)) {
-            ConfigFile config = ConfigFile::Load();
-            config.Set("launcher", "notes_seen", "\"" + version + "\"");
-            config.Save();
-        }
     } else if (cmd == L"minimize") {
         ShowWindow(g_window, SW_MINIMIZE);
     } else if (cmd == L"drag") {
@@ -1763,7 +1771,7 @@ void CreatePage() {
                         L"The launcher needs Microsoft Edge WebView2, which is missing.\n"
                         L"El launcher necesita Microsoft Edge WebView2, que no está instalado.\n\n"
                         L"Open the download page? / ¿Abrir la página de descarga?",
-                        L"Trauma Center: Second Opinion", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                        L"Trauma Center: New Blood", MB_YESNO | MB_ICONWARNING) == IDYES) {
             ShellExecuteW(nullptr, L"open", L"https://developer.microsoft.com/microsoft-edge/webview2/", nullptr, nullptr, SW_SHOWNORMAL);
         }
         DestroyWindow(g_window);
@@ -1857,7 +1865,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         MessageBoxW(nullptr,
                     L"The package is not fully unzipped: the Launcher folder is missing. Unzip it again.\n"
                     L"El paquete no está descomprimido del todo: falta la carpeta Launcher. Descomprímelo otra vez.",
-                    L"Trauma Center: Second Opinion", MB_OK | MB_ICONWARNING);
+                    L"Trauma Center: New Blood", MB_OK | MB_ICONWARNING);
         return 1;
     }
 
@@ -1877,7 +1885,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     const double dpiScale = GetDpiForSystem() / 96.0;
     const double fit = std::min({1.0, (work.right - work.left) * 0.92 / (960 * dpiScale), (work.bottom - work.top) * 0.92 / (600 * dpiScale)});
     const int width = static_cast<int>(960 * dpiScale * fit), height = static_cast<int>(600 * dpiScale * fit);
-    g_window = CreateWindowExW(0, windowClass.lpszClassName, L"Trauma Center: Second Opinion",
+    g_window = CreateWindowExW(0, windowClass.lpszClassName, L"Trauma Center: New Blood",
                                WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
                                work.left + (work.right - work.left - width) / 2, work.top + (work.bottom - work.top - height) / 2,
                                width, height, nullptr, nullptr, instance, nullptr);

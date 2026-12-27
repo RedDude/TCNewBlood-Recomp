@@ -4,7 +4,7 @@
 
 The window the package opens: choose your disc (the USA one, the European one, or both), prepare the
 game (extract, translate, compile) and play, with the game's options, the controls and the Wii
-Remote pairing in their own screens. Its look is the *Launcher de TCSO Recomp* design: a hospital
+Remote pairing in their own screens. Its look is the *Launcher de TCNB Recomp* design: a hospital
 screen in the style of the game's own menus.
 
 ```
@@ -55,21 +55,19 @@ without showing its window; the window shows when the game needs preparing, when
 or when Shift is held as it opens. F10 > Graphics inside the game turns it off.
 
 **New versions.** When the launcher opens, the page asks GitHub for the newest release
-(`api.github.com/repos/RodoLy/TraumaCenterSORecomp/releases/latest`). If it is newer than
+(`api.github.com/repos/RedDude/TCNewBlood-Recomp/releases/latest`). If it is newer than
 `version.txt`, the ready screen offers *Update to vX*. Chosen, the program runs
 `update.ps1 -Version X`, which downloads this computer's package of that version (x64 or arm64, as
 `Launcher.exe` is) to `.update\`, checks it and says `apply`; the launcher closes, the script copies
 the package over the folder with `robocopy` and opens the launcher again (its log is
 `UserData\Logs\update.log`). `UserData` is not in the package, so saves and settings stay, and
-`build.txt` changes, so the game is prepared again. The first time the new version opens, a window
-shows its notes: the bullets under `### What's new` (or `### Qué hay de nuevo`) of its release.
-`[launcher] notes_seen` in `Config.toml` remembers which version's notes were shown. *Look for new
-versions* in Options (`[launcher] check_updates`) turns all of it off; under RecompLauncher, which
+`build.txt` changes, so the game is prepared again. *Look for new versions* in
+Options (`[launcher] check_updates`) turns all of it off; under RecompLauncher, which
 updates the game itself, the launcher does not look.
 
 **Try the page in a browser.** Open `web/index.html`: without the program around it the page
 pretends to prepare and to pair, so the design can be looked at and clicked through.
-`web/index.html#update` pretends a newer version is out, and choosing it shows the notes window.
+`web/index.html#update` pretends a newer version is out.
 
 **Build.** In CI the package workflow runs `build.ps1 -Package <package folder>`. By hand, from a
 package: `powershell -File launcher\build.ps1 -Package C:\TCSO`.
@@ -80,7 +78,7 @@ package: `powershell -File launcher\build.ps1 -Package C:\TCSO`.
 
 La ventana que abre el paquete: eliges tu disco (el de EE. UU., el europeo o los dos), preparas el
 juego (extraer, traducir, compilar) y juegas, con las opciones del juego, los controles y el
-emparejamiento del Wii Remote en sus propias pantallas. Su aspecto es el diseño *Launcher de TCSO
+emparejamiento del Wii Remote en sus propias pantallas. Su aspecto es el diseño *Launcher de TCNB
 Recomp*: una pantalla de hospital al estilo de los menús del juego.
 
 Empezó como el launcher del port de *Harvest Moon: Animal Parade*: el mismo programa con una página
@@ -122,15 +120,12 @@ corre `update.ps1 -Version X`, que baja el paquete de esa versión para esta com
 arm64, como `Launcher.exe`) a `.update\`, lo revisa y dice `apply`; el launcher se cierra, el
 script copia el paquete encima de la carpeta con `robocopy` y abre el launcher otra vez (su registro
 es `UserData\Logs\update.log`). `UserData` no viene en el paquete, así que las partidas y los
-ajustes se quedan, y `build.txt` cambia, así que el juego se prepara otra vez. La primera vez que
-abre la versión nueva, una ventana muestra sus novedades: las viñetas bajo `### What's new` (o
-`### Qué hay de nuevo`) de su release. `[launcher] notes_seen` en `Config.toml` recuerda de qué
-versión ya se mostraron. *Buscar versiones nuevas* en Opciones (`[launcher] check_updates`) lo apaga
+ajustes se quedan, y `build.txt` cambia, así que el juego se prepara otra vez. *Buscar versiones nuevas* en Opciones (`[launcher] check_updates`) lo apaga
 todo; con RecompLauncher, que actualiza el juego por su cuenta, el launcher no busca.
 
 **Probar la página en un navegador.** Abre `web/index.html`: sin el programa alrededor, la página
 finge que prepara y que empareja, para poder ver el diseño y probarlo. `web/index.html#update`
-finge que salió una versión nueva, y al elegirla muestra la ventana de novedades.
+finge que salió una versión nueva.
 
 **Compilar.** En CI, el workflow del paquete corre `build.ps1 -Package <carpeta>`. A mano, desde un
 paquete: `powershell -File launcher\build.ps1 -Package C:\TCSO`.
