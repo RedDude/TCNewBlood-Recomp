@@ -80,3 +80,4 @@ aurora-main aurora-wide-picture-band-pieces
 . trauma-center-spot-guard-quiet
 . new-blood-european-disc
 . deterministic-timing
+. new-blood-reading-and-control-texts

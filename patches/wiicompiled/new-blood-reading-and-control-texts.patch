@@ -1,0 +1,1590 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+index 2c925bc..8f09e6a 100644
+--- a/runtime/src/hle/game_mods/new_blood_comfort.cpp
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -1,256 +1,308 @@
+-// Trauma Center: New Blood, European disc (RK2P01): the conveniences of the Second Opinion mods, each
+-// with a switch in F10 > Mods and a line in Config.toml [mods]. All start off, so the game starts like
+-// the original:
+-//   new_blood_skip_startup_screens = true    the warnings and the logos go by at once
+-//   new_blood_skip_opening = true            the opening movie does too (waiting at the title still
+-//                                            plays it)
+-//   new_blood_skip_story_first_time = true   the game's question to skip the story also comes for an
+-//                                            episode not played yet
+-//   new_blood_hold_to_skip_text = true       the fast text lasts while − is held; in the original each
+-//                                            press turns it on or off
+-//   new_blood_read_on = true                 in the story and the briefing the next line follows by
+-//                                            itself once there was time to read the one shown
+-//
+-// Where the game does these:
+-//   - The title is a list of steps (0x80400438). Step 1 (0x80112FF8) waits for the pictures and opens
+-//     the first warning; 2 to 0xA are the warnings and the logos, 0xB (0x80113980) and 0xC the movie,
+-//     and 0x12 the title itself.
+-//   - The episode screen's step 8 (0x8018BDF8) goes on to step 0xF for an episode played before, whose
+-//     panel offers the operation without its story, and to step 0xC, a plain yes or no, for a new one.
+-//   - The text is MsgCalc (0x8017962C), once a frame. Bit 1 of 0x80603688 is the game's fast text and
+-//     bit 0 forbids it (its questions). The windows are 32 of 0x64 bytes from 0x8051D884: +8 is 3
+-//     while one shows, +0x48 its lines, and +0x60 is 1 once every letter is out and it waits for A.
+-//
+-// Las comodidades de los mods de Second Opinion para New Blood: pasar las pantallas del principio y la
+-// película, saltar la historia la primera vez, texto rápido con − apretado y leer sin hacer clic.
+-
+-#include "guest_abi/cpu_context.h"
+-#include "guest_abi/dispatch.h"
+-#include "guest_function_imports.h"
+-#include "hle_stubs.h"
+-#include "game_mods.h"
+-#include "memory.h"
+-#include "new_blood_mods.h"
+-#include "runtime_config.h"
+-#include "trauma_center_disc.h"
+-
+-#include <imgui.h>
+-
+-#include <algorithm>
+-#include <atomic>
+-#include <cstdint>
+-
+-namespace NewBloodComfort {
+-namespace {
+-
+-struct Switch {
+-    const char* key;
+-    const char* label;
+-    const char* note;
+-    std::atomic_bool on;
+-    Switch(const char* k, const char* l, const char* n)
+-        : key(k), label(l), note(n), on(RuntimeConfigFile::ModSetting(k, false)) {}
+-    explicit operator bool() const { return on.load(std::memory_order_relaxed); }
+-};
+-
+-Switch g_skipScreens{"new_blood_skip_startup_screens", "Skip the start-up screens",
+-                     "The warnings and the logos go by at once."};
+-Switch g_skipOpening{"new_blood_skip_opening", "Skip the opening movie",
+-                     "Waiting at the title still plays it."};
+-Switch g_askSkipStory{"new_blood_skip_story_first_time", "Offer to skip the story the first time too",
+-                      "The game only does it for episodes already played."};
+-Switch g_holdText{"new_blood_hold_to_skip_text", "Hold - to skip text",
+-                  "In the original each press of - turns the fast text on or off."};
+-Switch g_readOn{"new_blood_read_on", "Read without clicking",
+-                "In the story the next line follows by itself after a moment."};
+-
+-void Draw(Switch& option) {
+-    bool on = static_cast<bool>(option);
+-    if (ImGui::Checkbox(option.label, &on)) {
+-        option.on.store(on, std::memory_order_relaxed);
+-        RuntimeConfigFile::SetModEnabled(option.key, on);
+-    }
+-    ImGui::TextDisabled("%s", option.note);
+-}
+-
+-void DrawSettings() {
+-    NewBloodQuickStart::DrawSettings();
+-    ImGui::SeparatorText("Start-up");
+-    Draw(g_skipScreens);
+-    Draw(g_skipOpening);
+-    ImGui::SeparatorText("Story");
+-    Draw(g_askSkipStory);
+-    Draw(g_holdText);
+-    Draw(g_readOn);
+-}
+-
+-bool Available() { return TraumaCenterDisc::NewBlood(); }
+-
+-const bool kSettingsPanel =
+-    (GameMods::RegisterSettingsPanel({"Trauma Center: New Blood", Available, DrawSettings}), true);
+-
+-constexpr uint32_t kTextFlags = 0x80603688u;
+-constexpr uint32_t kTextForbidden = 1u;
+-constexpr uint32_t kTextFast = 2u;
+-constexpr uint32_t kTextChanged = 4u;
+-constexpr uint32_t kButtonsHeld = 0x8051B2B8u;
+-constexpr uint32_t kButtonsPressed = 0x8051B2BCu;
+-constexpr uint32_t kButtonA = 0x0800u;
+-constexpr uint32_t kButtonMinus = 0x1000u;
+-constexpr uint32_t kFirstWindow = 0x8051D884u;
+-constexpr uint32_t kWindowSize = 0x64u;
+-constexpr uint32_t kWindows = 32;
+-
+-bool IsPointer(uint32_t at) { return at >= 0x80000000u && at < 0x94000000u; }
+-
+-// Whether an episode is at its story or its briefing (never the operation, where A is the tools).
+-bool InStory(CpuContext* ctx) {
+-    constexpr uint32_t kFindTask = 0x8016A7ECu;
+-    constexpr uint32_t kStageName = 0x803B00DAu; // "stgProc"
+-    constexpr uint32_t kPartOperation = 2;
+-    if (Memory::Read32(kStageName) != 0x73746750u) {
+-        return false;
+-    }
+-    ctx->gpr[3] = kStageName;
+-    InvokeIndirectCpu(kFindTask, ctx);
+-    const uint32_t task = ctx->gpr[3];
+-    if (!IsPointer(task)) {
+-        return false;
+-    }
+-    const uint32_t stage = Memory::Read32(task + 0x38u);
+-    const uint32_t entry = IsPointer(stage) ? Memory::Read32(stage + 0x14u) : 0;
+-    if (!IsPointer(entry)) {
+-        return false;
+-    }
+-    const uint32_t part = Memory::Read32(stage + 0x18u);
+-    const uint32_t parts = Memory::Read32(entry + 4);
+-    return part < Memory::Read32(entry + 8) && IsPointer(parts) &&
+-           Memory::Read32(parts + part * 8) < kPartOperation;
+-}
+-
+-// How many letters a window shows.
+-int Letters(uint32_t window) {
+-    int letters = 0;
+-    int lines = 0;
+-    for (uint32_t line = Memory::Read32(window + 0x48u); IsPointer(line) && lines < 16;
+-         line = Memory::Read32(line + 0x18u), ++lines) {
+-        const uint32_t text = Memory::Read32(line + 8);
+-        if (!IsPointer(text)) {
+-            continue;
+-        }
+-        for (uint32_t letter = Memory::Read32(text + 0x1Cu); IsPointer(letter) && letters < 400;
+-             letter = Memory::Read32(letter + 0x18u)) {
+-            ++letters;
+-        }
+-    }
+-    return letters;
+-}
+-
+-// Counts the frames a whole line has been waiting for A; true on the frame it has been read.
+-bool LineRead(CpuContext* ctx) {
+-    static uint32_t s_window = 0;
+-    static uint32_t s_page = 0;
+-    static int s_frames = 0;
+-    uint32_t window = 0;
+-    for (uint32_t i = 0; i < kWindows && window == 0; ++i) {
+-        const uint32_t at = kFirstWindow + i * kWindowSize;
+-        if (Memory::Read32(at + 0x54u) != 0 && Memory::Read32(at + 8) == 3 && Memory::Read32(at + 0x60u) == 1) {
+-            window = at;
+-        }
+-    }
+-    const uint32_t page = window != 0 ? Memory::Read32(window + 0x1Cu) : 0;
+-    if (window == 0 || window != s_window || page != s_page) {
+-        s_window = window;
+-        s_page = page;
+-        s_frames = 0;
+-        return false;
+-    }
+-    // Three quarters of a second and then some 20 letters a second.
+-    constexpr int kLeast = 45;
+-    constexpr int kPerLetter = 3;
+-    if (++s_frames < kLeast + Letters(window) * kPerLetter || !InStory(ctx)) {
+-        return false;
+-    }
+-    s_frames = 0;
+-    return true;
+-}
+-
+-} // namespace
+-
+-// The title's step 1: once the pictures are there, on to the movie or to the title itself.
+-void RunFirstScreen(CpuContext* ctx) {
+-    GuestFunctions::BaseTranslation(0x80112FF8u)(ctx);
+-    constexpr uint32_t kStepWarning = 2;
+-    constexpr uint32_t kStepMovie = 0xBu;
+-    if (g_skipScreens && ctx->gpr[3] == kStepWarning) {
+-        ctx->gpr[3] = kStepMovie;
+-    }
+-}
+-
+-// The title's step 0xB, which starts the movie; the first time it can go on to the title.
+-void RunMovieStart(CpuContext* ctx) {
+-    static bool s_past = false;
+-    const uint32_t screen = ctx->gpr[3];
+-    if (s_past || !g_skipOpening) {
+-        s_past = true;
+-        GuestFunctions::BaseTranslation(0x80113980u)(ctx);
+-        return;
+-    }
+-    s_past = true;
+-    Memory::Write32(screen + 8, 0);
+-    ctx->gpr[3] = 1;
+-    InvokeIndirectCpu(0x80153A44u, ctx); // as at the movie's end
+-    ctx->gpr[3] = 0x12u;
+-}
+-
+-// The answer of the episode screen's step 8.
+-void AfterEpisodeChoice(CpuContext* ctx) {
+-    constexpr uint32_t kStepYesOrNo = 0xCu;
+-    constexpr uint32_t kStepPanel = 0xFu;
+-    if (g_askSkipStory && ctx->gpr[3] == kStepYesOrNo) {
+-        ctx->gpr[3] = kStepPanel;
+-    }
+-}
+-
+-void RunMessages(CpuContext* ctx) {
+-    static bool s_holding = false;
+-    const uint32_t task = ctx->gpr[3];
+-    const uint32_t pressed = Memory::Read32(kButtonsPressed);
+-    const bool readOn = g_readOn && (Memory::Read32(kTextFlags) & (kTextForbidden | kTextFast)) == 0 && LineRead(ctx);
+-    if (readOn) {
+-        Memory::Write32(kButtonsPressed, pressed | kButtonA);
+-    }
+-    ctx->gpr[3] = task;
+-    GuestFunctions::BaseTranslation(0x8017962Cu)(ctx);
+-    if (readOn) {
+-        Memory::Write32(kButtonsPressed, pressed);
+-    }
+-    const uint32_t flags = Memory::Read32(kTextFlags);
+-    const bool hold =
+-        g_holdText && (Memory::Read32(kButtonsHeld) & kButtonMinus) != 0 && (flags & kTextForbidden) == 0;
+-    if (hold && (flags & kTextFast) == 0) {
+-        Memory::Write32(kTextFlags, flags | kTextFast | kTextChanged);
+-    } else if (!hold && s_holding && (flags & kTextFast) != 0) {
+-        Memory::Write32(kTextFlags, (flags & ~kTextFast) | kTextChanged);
+-    }
+-    s_holding = hold;
+-}
+-
+-} // namespace NewBloodComfort
+-
+-extern "C" void NewBloodTitleFirstScreen(CpuContext* ctx) { NewBloodComfort::RunFirstScreen(ctx); }
+-FOREIGN_GAME_WRAPPER(RK2P01, 80112FF8, NewBloodTitleFirstScreen);
+-
+-extern "C" void NewBloodTitleMovieStart(CpuContext* ctx) { NewBloodComfort::RunMovieStart(ctx); }
+-FOREIGN_GAME_WRAPPER(RK2P01, 80113980, NewBloodTitleMovieStart);
+-
+-extern "C" void NewBloodEpisodeChoice(CpuContext* ctx) {
+-    if (!NewBloodQuickStart::RunEpisodeChoice(ctx)) {
+-        GuestFunctions::BaseTranslation(0x8018BDF8u)(ctx);
+-        NewBloodComfort::AfterEpisodeChoice(ctx);
+-    }
+-}
+-FOREIGN_GAME_WRAPPER(RK2P01, 8018BDF8, NewBloodEpisodeChoice);
+-
+-extern "C" void NewBloodMessages(CpuContext* ctx) { NewBloodComfort::RunMessages(ctx); }
+-FOREIGN_GAME_WRAPPER(RK2P01, 8017962C, NewBloodMessages);
++// Trauma Center: New Blood, European disc (RK2P01): the conveniences of the Second Opinion mods, each
++// with a switch in F10 > Mods and a line in Config.toml [mods]. All start off, so the game starts like
++// the original:
++//   new_blood_skip_startup_screens = true    the warnings and the logos go by at once
++//   new_blood_skip_opening = true            the opening movie does too (waiting at the title still
++//                                            plays it)
++//   new_blood_skip_story_first_time = true   the game's question to skip the story also comes for an
++//                                            episode not played yet
++//   new_blood_hold_to_skip_text = true       the fast text lasts while − is held; in the original each
++//                                            press turns it on or off
++//   new_blood_read_on = true                 in the story and the briefing, with the click held, each
++//                                            line shows at its normal speed, waits a moment (longer for
++//                                            a longer line) and goes on to the next; it does not wait
++//                                            for the voice
++//   new_blood_read_on_voice = true           there, with nothing held, the next line follows as soon as
++//                                            the voice ends; a line without a voice waits to be read
++//
++// Where the game does these:
++//   - The title is a list of steps (0x80400438). Step 1 (0x80112FF8) waits for the pictures and opens
++//     the first warning; 2 to 0xA are the warnings and the logos, 0xB (0x80113980) and 0xC the movie,
++//     and 0x12 the title itself.
++//   - The episode screen's step 8 (0x8018BDF8) goes on to step 0xF for an episode played before, whose
++//     panel offers the operation without its story, and to step 0xC, a plain yes or no, for a new one.
++//   - The text is MsgCalc (0x8017962C), once a frame. Bit 1 of 0x80603688 is the game's fast text and
++//     bit 0 forbids it (its questions). The windows are 32 of 0x64 bytes from 0x8051D884: +8 is 3
++//     while one shows, +0x48 its lines, and +0x60 is 1 once every letter is out and it waits for A.
++//   - The voice: 0x80103D1C stops the one that plays, and does nothing when its handle is empty: the
++//     word at 0x804F4FC8 + 4 * the channel, which is the byte 9 of what 0x80602FDC's word 0x38 names.
++//
++// Las comodidades de los mods de Second Opinion para New Blood: pasar las pantallas del principio y la
++// película, saltar la historia la primera vez, texto rápido con − apretado, y leer
++// manteniendo el clic o al ritmo de la voz.
++
++#include "guest_abi/cpu_context.h"
++#include "guest_abi/dispatch.h"
++#include "guest_function_imports.h"
++#include "hle_stubs.h"
++#include "game_mods.h"
++#include "memory.h"
++#include "new_blood_mods.h"
++#include "runtime_config.h"
++#include "trauma_center_disc.h"
++#include "trauma_center_reading.h"
++
++#include <imgui.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++
++namespace NewBloodComfort {
++namespace {
++
++struct Switch {
++    const char* key;
++    const char* label;
++    const char* note;
++    std::atomic_bool on;
++    Switch(const char* k, const char* l, const char* n)
++        : key(k), label(l), note(n), on(RuntimeConfigFile::ModSetting(k, false)) {}
++    explicit operator bool() const { return on.load(std::memory_order_relaxed); }
++};
++
++Switch g_skipScreens{"new_blood_skip_startup_screens", "Skip the start-up screens",
++                     "The warnings and the logos go by at once."};
++Switch g_skipOpening{"new_blood_skip_opening", "Skip the opening movie",
++                     "Waiting at the title still plays it."};
++Switch g_askSkipStory{"new_blood_skip_story_first_time", "Offer to skip the story the first time too",
++                      "The game only does it for episodes already played."};
++Switch g_holdText{"new_blood_hold_to_skip_text", "Hold - to skip text",
++                  "In the original each press of - turns the fast text on or off."};
++Switch g_readOn{"new_blood_read_on", "Hold the click to read on",
++                "In the story each line waits a moment, by its length, and the next one follows."};
++Switch g_readOnVoice{"new_blood_read_on_voice", "Go on when the voice ends",
++                     "In the story the next line follows by itself as soon as the voice is over."};
++
++void Draw(Switch& option) {
++    bool on = static_cast<bool>(option);
++    if (ImGui::Checkbox(option.label, &on)) {
++        option.on.store(on, std::memory_order_relaxed);
++        RuntimeConfigFile::SetModEnabled(option.key, on);
++    }
++    ImGui::TextDisabled("%s", option.note);
++}
++
++void DrawSettings() {
++    NewBloodQuickStart::DrawSettings();
++    ImGui::SeparatorText("Start-up");
++    Draw(g_skipScreens);
++    Draw(g_skipOpening);
++    ImGui::SeparatorText("Story");
++    Draw(g_askSkipStory);
++    Draw(g_holdText);
++    Draw(g_readOn);
++    Draw(g_readOnVoice);
++}
++
++bool Available() { return TraumaCenterDisc::NewBlood(); }
++
++const bool kSettingsPanel =
++    (GameMods::RegisterSettingsPanel({"Trauma Center: New Blood", Available, DrawSettings}), true);
++
++constexpr uint32_t kTextFlags = 0x80603688u;
++constexpr uint32_t kTextForbidden = 1u;
++constexpr uint32_t kTextFast = 2u;
++constexpr uint32_t kTextChanged = 4u;
++constexpr uint32_t kButtonsHeld = 0x8051B2B8u;
++constexpr uint32_t kButtonsPressed = 0x8051B2BCu;
++constexpr uint32_t kButtonA = 0x0800u;
++constexpr uint32_t kButtonMinus = 0x1000u;
++constexpr uint32_t kFirstWindow = 0x8051D884u;
++constexpr uint32_t kWindowSize = 0x64u;
++constexpr uint32_t kWindows = 32;
++
++bool IsPointer(uint32_t at) { return at >= 0x80000000u && at < 0x94000000u; }
++
++// Whether an episode is at its story or its briefing (never the operation, where A is the tools).
++bool InStory(CpuContext* ctx) {
++    constexpr uint32_t kFindTask = 0x8016A7ECu;
++    constexpr uint32_t kStageName = 0x803B00DAu; // "stgProc"
++    constexpr uint32_t kPartOperation = 2;
++    if (Memory::Read32(kStageName) != 0x73746750u) {
++        return false;
++    }
++    ctx->gpr[3] = kStageName;
++    InvokeIndirectCpu(kFindTask, ctx);
++    const uint32_t task = ctx->gpr[3];
++    if (!IsPointer(task)) {
++        return false;
++    }
++    const uint32_t stage = Memory::Read32(task + 0x38u);
++    const uint32_t entry = IsPointer(stage) ? Memory::Read32(stage + 0x14u) : 0;
++    if (!IsPointer(entry)) {
++        return false;
++    }
++    const uint32_t part = Memory::Read32(stage + 0x18u);
++    const uint32_t parts = Memory::Read32(entry + 4);
++    return part < Memory::Read32(entry + 8) && IsPointer(parts) &&
++           Memory::Read32(parts + part * 8) < kPartOperation;
++}
++
++// How many letters a window shows.
++int Letters(uint32_t window) {
++    int letters = 0;
++    int lines = 0;
++    for (uint32_t line = Memory::Read32(window + 0x48u); IsPointer(line) && lines < 16;
++         line = Memory::Read32(line + 0x18u), ++lines) {
++        const uint32_t text = Memory::Read32(line + 8);
++        if (!IsPointer(text)) {
++            continue;
++        }
++        for (uint32_t letter = Memory::Read32(text + 0x1Cu); IsPointer(letter) && letters < 400;
++             letter = Memory::Read32(letter + 0x18u)) {
++            ++letters;
++        }
++    }
++    return letters;
++}
++
++// Whether a character's voice is playing.
++bool VoicePlaying() {
++    constexpr uint32_t kSounds = 0x80602FDCu;
++    constexpr uint32_t kHandles = 0x804F4FC8u;
++    const uint32_t sounds = Memory::Read32(kSounds);
++    const uint32_t voice = IsPointer(sounds) ? Memory::Read32(sounds + 0x38u) : 0;
++    return IsPointer(voice) && Memory::Read32(kHandles + Memory::Read8(voice + 9) * 4u) != 0;
++}
++
++// The window whose line is all there, waiting for A; 0 for none.
++uint32_t WaitingWindow() {
++    for (uint32_t i = 0; i < kWindows; ++i) {
++        const uint32_t at = kFirstWindow + i * kWindowSize;
++        if (Memory::Read32(at + 0x54u) != 0 && Memory::Read32(at + 8) == 3 && Memory::Read32(at + 0x60u) == 1) {
++            return at;
++        }
++    }
++    return 0;
++}
++
++// The page on screen, in frames.
++struct Page {
++    int open = 0;       // since it opened
++    int waiting = 0;    // since its line was all there
++    bool voice = false; // its voice was heard
++};
++Page g_page;
++
++// Whether the click held now went down over the story: one held from before is the player's.
++bool g_holding = false;
++
++int FramesToRead(int letters) {
++    constexpr uint64_t kFrameUs = 1000000 / 60;
++    return static_cast<int>(TraumaCenterReading::PauseFor(static_cast<uint32_t>(letters)) / kFrameUs);
++}
++
++// Once a frame: whether one of the two mods goes on to the next line now.
++bool ReadOn(CpuContext* ctx) {
++    // The voice of the page before can still be there while the new one opens.
++    constexpr int kOldVoice = 10;
++    // A line without a voice, with nothing held: three quarters of a second and 60 letters a second
++    // more, for it was read as it came out.
++    constexpr int kSilentLeast = 45;
++    ++g_page.open;
++    const bool voice = VoicePlaying();
++    g_page.voice = g_page.voice || (voice && g_page.open > kOldVoice);
++    if ((Memory::Read32(kButtonsHeld) & kButtonA) == 0) {
++        g_holding = false;
++    } else if ((Memory::Read32(kButtonsPressed) & kButtonA) != 0) {
++        g_holding = g_readOn && InStory(ctx);
++    }
++    const uint32_t window = WaitingWindow();
++    if (window == 0) {
++        g_page.waiting = 0;
++        return false;
++    }
++    ++g_page.waiting;
++    const int letters = Letters(window);
++    const bool held = g_readOn && g_holding && g_page.waiting >= FramesToRead(letters);
++    const bool spoken = g_readOnVoice && !voice && g_page.open > kOldVoice &&
++                        (g_page.voice || g_page.waiting >= kSilentLeast + letters);
++    if (!(held || spoken) || !InStory(ctx)) {
++        return false;
++    }
++    g_page.waiting = 0;
++    return true;
++}
++
++} // namespace
++
++void PageOpened() { g_page = {}; }
++
++// The title's step 1: once the pictures are there, on to the movie or to the title itself.
++void RunFirstScreen(CpuContext* ctx) {
++    GuestFunctions::BaseTranslation(0x80112FF8u)(ctx);
++    constexpr uint32_t kStepWarning = 2;
++    constexpr uint32_t kStepMovie = 0xBu;
++    if (g_skipScreens && ctx->gpr[3] == kStepWarning) {
++        ctx->gpr[3] = kStepMovie;
++    }
++}
++
++// The title's step 0xB, which starts the movie; the first time it can go on to the title.
++void RunMovieStart(CpuContext* ctx) {
++    static bool s_past = false;
++    const uint32_t screen = ctx->gpr[3];
++    if (s_past || !g_skipOpening) {
++        s_past = true;
++        GuestFunctions::BaseTranslation(0x80113980u)(ctx);
++        return;
++    }
++    s_past = true;
++    Memory::Write32(screen + 8, 0);
++    ctx->gpr[3] = 1;
++    InvokeIndirectCpu(0x80153A44u, ctx); // as at the movie's end
++    ctx->gpr[3] = 0x12u;
++}
++
++// The answer of the episode screen's step 8.
++void AfterEpisodeChoice(CpuContext* ctx) {
++    constexpr uint32_t kStepYesOrNo = 0xCu;
++    constexpr uint32_t kStepPanel = 0xFu;
++    if (g_askSkipStory && ctx->gpr[3] == kStepYesOrNo) {
++        ctx->gpr[3] = kStepPanel;
++    }
++}
++
++void RunMessages(CpuContext* ctx) {
++    static bool s_holding = false;
++    const uint32_t task = ctx->gpr[3];
++    const uint32_t pressed = Memory::Read32(kButtonsPressed);
++    const bool readOn = ReadOn(ctx) && (Memory::Read32(kTextFlags) & (kTextForbidden | kTextFast)) == 0;
++    if (readOn) {
++        Memory::Write32(kButtonsPressed, pressed | kButtonA);
++    }
++    ctx->gpr[3] = task;
++    GuestFunctions::BaseTranslation(0x8017962Cu)(ctx);
++    if (readOn) {
++        Memory::Write32(kButtonsPressed, pressed);
++    }
++    const uint32_t flags = Memory::Read32(kTextFlags);
++    const bool hold =
++        g_holdText && (Memory::Read32(kButtonsHeld) & kButtonMinus) != 0 && (flags & kTextForbidden) == 0;
++    if (hold && (flags & kTextFast) == 0) {
++        Memory::Write32(kTextFlags, flags | kTextFast | kTextChanged);
++    } else if (!hold && s_holding && (flags & kTextFast) != 0) {
++        Memory::Write32(kTextFlags, (flags & ~kTextFast) | kTextChanged);
++    }
++    s_holding = hold;
++}
++
++} // namespace NewBloodComfort
++
++extern "C" void NewBloodTitleFirstScreen(CpuContext* ctx) { NewBloodComfort::RunFirstScreen(ctx); }
++FOREIGN_GAME_WRAPPER(RK2P01, 80112FF8, NewBloodTitleFirstScreen);
++
++extern "C" void NewBloodTitleMovieStart(CpuContext* ctx) { NewBloodComfort::RunMovieStart(ctx); }
++FOREIGN_GAME_WRAPPER(RK2P01, 80113980, NewBloodTitleMovieStart);
++
++extern "C" void NewBloodEpisodeChoice(CpuContext* ctx) {
++    if (!NewBloodQuickStart::RunEpisodeChoice(ctx)) {
++        GuestFunctions::BaseTranslation(0x8018BDF8u)(ctx);
++        NewBloodComfort::AfterEpisodeChoice(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8018BDF8, NewBloodEpisodeChoice);
++
++extern "C" void NewBloodMessages(CpuContext* ctx) { NewBloodComfort::RunMessages(ctx); }
++FOREIGN_GAME_WRAPPER(RK2P01, 8017962C, NewBloodMessages);
+diff --git a/runtime/src/hle/game_mods/new_blood_control_texts.cpp b/runtime/src/hle/game_mods/new_blood_control_texts.cpp
+new file mode 100644
+index 0000000..7c7c129
+--- /dev/null
++++ b/runtime/src/hle/game_mods/new_blood_control_texts.cpp
+@@ -0,0 +1,397 @@
++// Trauma Center: New Blood, European disc (RK2P01): the lines that name the Wii Remote's buttons or ask
++// to move it, rewritten for the control mode the player chose (F10, Controller settings, Controls), as
++// trauma_center_control_texts.cpp does for Second Opinion.
++//
++// The operations' messages come compressed inside operation/lang/<language>/msg_ope.pak, so there is no
++// line to change in what is read from the disc. The game opens every page of a message with 0x80177D10
++// (r5 the message, r7 its file, already uncompressed in memory), and the message is rewritten there just
++// before. The episode menu's help (storyflow/msg/explanation_<language>.bm2) is not compressed and is
++// rewritten as it is read.
++//
++// A message file ("MSG2" at 4) has its number of messages at 0x28 and at 0x2C where their table starts;
++// each entry is 0x40 bytes: a name of 0x24, the message's size and where it is.
++//
++// A new line is never longer than the one it replaces; a shorter one is padded with spaces, so nothing
++// moves. Before a line is touched it is checked against the table's hash, which also tells one language
++// from another. The table is made by tools/new_blood_control_texts.py from the disc; the game's own text
++// is not in this file. A new control mode shows from the next time the game loads the texts. With a real
++// Wii Remote on the first player's channel every line stays the game's own.
++//
++// Los textos de New Blood que nombran botones del Wii Remote o piden moverlo se cambian, al abrir cada
++// página, por unos que nombran el mouse, el teclado o el control, según el modo elegido en F10, en los
++// cinco idiomas. Con un Wii Remote real conectado se quedan los originales.
++
++#include "bluetooth/emulated_remote_host.h"
++#include "guest_abi/cpu_context.h"
++#include "guest_abi/dispatch.h"
++#include "guest_function_imports.h"
++#include "hle_stubs.h"
++#include "memory.h"
++#include "new_blood_mods.h"
++#include "wiimote_host.h"
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <string_view>
++
++namespace NewBloodControlTexts {
++namespace {
++
++struct Rewrite {
++    const char* message;   // the message's name
++    uint32_t offset;       // where the line starts in the message
++    uint32_t length;       // the line's length, without its ending zero
++    uint32_t hash;         // FNV-1a of the line as the disc has it
++    // The new line for mouse only, mouse and keyboard, mouse and controller (ControlMode's order);
++    // nullptr keeps the disc's line.
++    std::array<const char*, 3> lines;
++};
++
++// Generated by tools/new_blood_control_texts.py, in Windows-1252 like the game's text.
++constexpr Rewrite kRewrites[] = {
++    // eng
++    {"LABEL01", 117, 40, 0x55FF7FC2u, {"To change the difficulty, click the", "To change the difficulty, click the", "To change the difficulty, click the"}},
++    {"LABEL01", 158, 37, 0xF1A9F49Bu, {"icon in the upper left", "icon in the upper left", "icon in the upper left"}},
++    {"LABEL01", 196, 30, 0x848E3C08u, {"corner.", "corner.", "corner."}},
++    {"LABEL01", 232, 39, 0x40079DEDu, {"To change the number of players, click", "To change the number of players, click", "To change the number of players, click"}},
++    {"LABEL01", 272, 40, 0x00A97EECu, {"the icon in the upper", "the icon in the upper", "the icon in the upper"}},
++    {"LABEL01", 313, 36, 0x4FD1C916u, {"right corner.", "right corner.", "right corner."}},
++    {"MSG_OPE101_OK_BONEPIECE_SCAR_LA", 179, 33, 0x1E617DD5u, {"Use the mouse wheel to turn the", "Press Z or X to turn the", "Use the mouse wheel to turn the"}},
++    {"MSG_OPE102_SELECT_ULTRASOUND", 109, 20, 0x58909A46u, {"left-click.", "press Space.", nullptr}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 48, 34, 0xC3B335DBu, {"Hold both buttons, push the mouse.", "Now, push forward with the R key.", "Hold both buttons, push the mouse."}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 131, 26, 0x522EF949u, {"Hold the right button", "Press Q and Left Shift", "Press LT (L2) and B"}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 158, 28, 0xF1948BE5u, {"when the indicator", nullptr, nullptr}},
++    {"MSG_OPE202_START_1HAND", 80, 31, 0x8850F64Du, {"then click with the left", "then press the", nullptr}},
++    {"MSG_OPE202_START_1HAND", 112, 16, 0x02F201E2u, {"mouse button!", "Space bar!", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 80, 31, 0xBAE9959Eu, {"the left button at exactly", "the Space bar at exactly", nullptr}},
++    {"MSG_OPE401a_SELECT_CIRCLE", 120, 14, 0xB10C151Fu, {"left click.", "Space.", nullptr}},
++    {"MSG_OPE404_OK_HUGEHEMATOMA_DRAI", 258, 34, 0x04D4262Fu, {"Use the mouse wheel for the right", "Press Z or X to find the right", "Use the mouse wheel for the right"}},
++    {"MSG_OPE404_MISS_HUGEHEMATOMA_FO", 74, 32, 0xA6987CF5u, {"Turn the wheel to line it up.", "Press Z or X to line it up.", "Turn the wheel to line it up."}},
++    {"MSG_OPET01_SELECT_GEL_1ST", 317, 31, 0xA92B0C93u, {"Hold left click and move the", "Hold Space and move the", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 65, 34, 0xAD038753u, {"guideline and left-click.", "guideline and press Space.", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 122, 31, 0xA92B0C93u, {"Hold left click and move the", "Hold Space and move the", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 62, 29, 0x14B6CA89u, {"guideline and then press", "guideline and then press", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 92, 10, 0x1DE1147Eu, {"left click", "Space.", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_EVEN", 62, 31, 0xA061456Du, {"guideline before you press", "guideline before you press", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_EVEN", 94, 10, 0x1DE1147Eu, {"left click", "Space.", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_ODD", 25, 26, 0x2C768717u, {"Keep holding left click", "Keep holding Space", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_EVEN", 25, 35, 0x06AD265Bu, {"Don't let go of left click until", "Don't let go of Space until", nullptr}},
++    {"MSG_OPET01_SELECT_STITCHES", 132, 35, 0xF132A073u, {"Hold left click and make a large", "Hold Space and make a large", nullptr}},
++    {"MSG_OPET01_END_SUTURAL_2ND", 103, 31, 0xA92B0C93u, {"Hold left click and move the", "Hold Space and move the", nullptr}},
++    {"MSG_OPET01_OK_CLOSE_GEL_1ST", 198, 24, 0xA32B7C25u, {"and left-click.", "and press Space.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 69, 31, 0x83827C71u, {"sutured area and hold down", "sutured area and hold down", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 101, 10, 0x1DE1147Eu, {"left click", "Space.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 171, 35, 0x0149295Cu, {"end of the sutures and release", "end of the sutures and release", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 207, 10, 0x1DE1147Eu, {"left click", "Space.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 442, 30, 0xA4E68A85u, {"in it and left-click.", "in it and press Space.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 495, 30, 0x9424E5CBu, {"Hold left click to fill the", "Hold Space to fill the", nullptr}},
++    {"MSG_OPET02_OK_SYRINGE_MEDICINE", 88, 20, 0x58909A46u, {"left-click.", "press Space.", nullptr}},
++    {"MSG_OPET02_RETRY_SYRINGE_MEDICI", 75, 34, 0x82751B8Fu, {"If you release left click while", "If you release Space while", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 29, 32, 0xAE5E3A0Eu, {"Hold down left click and move", "Hold down Space and move", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 220, 24, 0xFE4BFE91u, {"let go of left click.", "let go of Space.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 62, 33, 0xB8497835u, {"shard and hold down", "shard and hold down", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 96, 26, 0x758A2A19u, {"the left mouse button.", "the Space bar.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 145, 35, 0x1B4A2AFFu, {"Keep holding the button and pull", "Keep holding Space and pull", nullptr}},
++    {"MSG_OPET02_OK_FOREIGN_PULL", 60, 22, 0xEB8786B6u, {"release the button.", "release Space.", nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 266, 29, 0x3D22949Bu, {"blood and hold left click.", "blood and hold Space.", nullptr}},
++    {"MSG_OPET03_SELECT_LASER", 134, 23, 0x49B3E67Bu, {"and hold left click.", "and hold Space.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_FINDSHADO", 149, 31, 0x9FCFC8F3u, {"shadow and left-click.", "shadow and press Space.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_DRAIN", 25, 32, 0x26FF8F59u, {"Hold down left click to drain", "Hold down Space to drain", nullptr}},
++    {"MSG_OPET04_HT_START", 175, 11, 0x4A1F40E8u, {"(right btn)", "(Q key)", "(LT / L2)"}},
++    {"MSG_OPET04_KEEP_Z", 104, 11, 0x593DB960u, {"(hold it)", "(L. Shift)", nullptr}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 72, 23, 0x1B4FD563u, {"(Hold the right button)", "(Hold Q and L. Shift)", "(Hold LT and B)"}},
++    // fra
++    {"LABEL01", 124, 39, 0xE111BD57u, {"Pour changer la difficult\351, cliquez sur", "Pour changer la difficult\351, cliquez sur", "Pour changer la difficult\351, cliquez sur"}},
++    {"LABEL01", 164, 38, 0x9B8E1CDDu, {"l'ic\364ne en haut", "l'ic\364ne en haut", "l'ic\364ne en haut"}},
++    {"LABEL01", 203, 36, 0x7ED0F7F8u, {"\340 gauche.", "\340 gauche.", "\340 gauche."}},
++    {"LABEL01", 245, 44, 0xE3C0B118u, {"Pour changer le nombre de joueurs, cliquez", "Pour changer le nombre de joueurs, cliquez", "Pour changer le nombre de joueurs, cliquez"}},
++    {"LABEL01", 290, 41, 0x8C925D5Eu, {"sur l'ic\364ne en haut", "sur l'ic\364ne en haut", "sur l'ic\364ne en haut"}},
++    {"LABEL01", 332, 36, 0x97B34E12u, {"\340 droite.", "\340 droite.", "\340 droite."}},
++    {"MSG_OPE101_OK_BONEPIECE_SCAR_LA", 177, 29, 0x3146442Eu, {"Tournez la molette", "Appuyez sur Z ou X", "Tournez la molette"}},
++    {"MSG_OPE102_SELECT_ULTRASOUND", 111, 25, 0xABA73F60u, {"faites un clic gauche.", "appuyez sur Espace.", nullptr}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 48, 29, 0x72438535u, {"Tenez les 2 boutons, poussez", "Poussez vers l'avant avec la", "Tenez les 2 boutons, poussez"}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 78, 35, 0xB2B05E5Fu, {"la souris. Les palettes doivent", "touche R. Les palettes doivent", "la souris. Les palettes doivent"}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 130, 26, 0x86AA9719u, {"Gardez le bouton droit", nullptr, nullptr}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 157, 27, 0x906EAA35u, {"enfonc\351 lorsque", "Q et Maj gauche lorsque", "B et LT (L2) lorsque"}},
++    {"MSG_OPE202_START_1HAND", 70, 29, 0xE9A54D6Du, {"superposent, faites un", "superposent, appuyez", nullptr}},
++    {"MSG_OPE202_START_1HAND", 100, 30, 0xF136ADBAu, {"clic gauche.", "sur Espace.", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 77, 31, 0xA7461095u, {"faire un clic gauche", "appuyer sur Espace", nullptr}},
++    {"MSG_OPE401a_SELECT_CIRCLE", 114, 32, 0x24B44AB9u, {"maintenant le clic gauche.", "maintenant enfonc\351 Espace.", nullptr}},
++    {"MSG_OPE404_OK_HUGEHEMATOMA_DRAI", 266, 29, 0x3146442Eu, {"Tournez la molette", "Appuyez sur Z ou X", "Tournez la molette"}},
++    {"MSG_OPE404_MISS_HUGEHEMATOMA_FO", 78, 29, 0x3146442Eu, {"Tournez la molette", "Appuyez sur Z ou X", "Tournez la molette"}},
++    {"MSG_OPET01_SELECT_GEL_1ST", 310, 30, 0x58A8D229u, {"Maintenez le clic gauche", "Maintenez Espace enfonc\351", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 83, 25, 0xABA73F60u, {"faites un clic gauche.", "appuyez sur Espace.", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 159, 34, 0x3DE0A96Bu, {"le clic, d\351placez le pointeur", "Espace, d\351placez le pointeur", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 82, 25, 0xABA73F60u, {"faites un clic gauche.", "appuyez sur Espace.", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_EVEN", 82, 27, 0x974755AFu, {"de faire un clic gauche.", "d'appuyer sur Espace.", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_ODD", 25, 30, 0x58A8D229u, {"Maintenez le clic gauche", "Maintenez Espace enfonc\351", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_EVEN", 25, 28, 0xE97A610Eu, {"Ne rel\342chez pas le clic", "Ne rel\342chez pas Espace", nullptr}},
++    {"MSG_OPET01_SELECT_STITCHES", 131, 30, 0x58A8D229u, {"Maintenez le clic gauche", "Maintenez Espace enfonc\351", nullptr}},
++    {"MSG_OPET01_END_SUTURAL_2ND", 103, 30, 0x58A8D229u, {"Maintenez le clic gauche", "Maintenez Espace enfonc\351", nullptr}},
++    {"MSG_OPET01_OK_CLOSE_GEL_1ST", 178, 28, 0xF0E8D14Fu, {"et faites un clic gauche.", "et appuyez sur Espace.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 101, 31, 0x26559C65u, {"maintenez le clic gauche.", "maintenez Espace enfonc\351.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 216, 36, 0xCF6B62A1u, {"l'incision et rel\342chez le clic.", "l'incision et rel\342chez Espace.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 477, 28, 0xF0E8D14Fu, {"et faites un clic gauche.", "et appuyez sur Espace.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 528, 22, 0xCD94ADCFu, {"Maintenez le clic", "Maintenez Espace", nullptr}},
++    {"MSG_OPET02_OK_SYRINGE_MEDICINE", 98, 25, 0xABA73F60u, {"faites un clic gauche.", "appuyez sur Espace.", nullptr}},
++    {"MSG_OPET02_RETRY_SYRINGE_MEDICI", 107, 35, 0xA35B6A11u, {"l'injection, rel\342chez le clic.", "l'injection, rel\342chez Espace.", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 29, 33, 0xC53597F0u, {"Maintenez le clic gauche et", "Maintenez Espace enfonc\351 et", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 208, 22, 0x1905DA65u, {"rel\342chez le clic.", "rel\342chez Espace.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 64, 28, 0x89B77F9Du, {"de verre et maintenez", "de verre et maintenez", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 93, 30, 0x3FCC9945u, {"le clic gauche.", "Espace.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 146, 27, 0x32842F42u, {"Maintenez le bouton", "Maintenez Espace", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 174, 20, 0xE9C6F950u, {"enfonc\351 et retirez", "enfonc\351 et retirez", nullptr}},
++    {"MSG_OPET02_OK_FOREIGN_PULL", 71, 27, 0x159DDC56u, {"rel\342chez le bouton.", "rel\342chez Espace.", nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 241, 24, 0xD80B1FC8u, {"l'h\351morragie et gardez", nullptr, nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 266, 17, 0x778B34C2u, {"le clic gauche.", "sur Espace.", nullptr}},
++    {"MSG_OPET03_SELECT_LASER", 155, 21, 0xE11B2CEEu, {"le clic gauche.", "Espace enfonc\351.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_FINDSHADO", 128, 27, 0x15E1683Du, {"jusqu'\340 l'ombre et faites", nullptr, nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_FINDSHADO", 156, 17, 0x778B34C2u, {"un clic gauche.", "sur Espace.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_DRAIN", 25, 30, 0x58A8D229u, {"Maintenez le clic gauche", "Maintenez Espace enfonc\351", nullptr}},
++    {"MSG_OPET04_HT_START", 200, 24, 0xA83E7C55u, {"mon index... (bt. droit)", "mon index... (touche Q)", "mon index... (LT / L2)"}},
++    {"MSG_OPET04_KEEP_Z", 77, 24, 0x74CB1E8Bu, {"autre index! (maintenir)", "autre index! (Maj g.)", nullptr}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 79, 20, 0x29D0E783u, {"(Maintenez enfonc\351", nullptr, nullptr}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 100, 21, 0xFDB7EBEBu, {"le bouton droit.)", "Q et Maj gauche.)", "B et LT.)"}},
++    // ger
++    {"LABEL01", 130, 42, 0x8B2FDC71u, {"Um die Schwierigkeit einzustellen, klicken", "Um die Schwierigkeit einzustellen, klicken", "Um die Schwierigkeit einzustellen, klicken"}},
++    {"LABEL01", 173, 43, 0x7E211AE0u, {"Sie auf das Feld", "Sie auf das Feld", "Sie auf das Feld"}},
++    {"LABEL01", 217, 39, 0x920D3C5Cu, {"oben links.", "oben links.", "oben links."}},
++    {"LABEL01", 262, 41, 0x633BC65Du, {"Um die Spielerzahl zu \344ndern, klicken Sie", "Um die Spielerzahl zu \344ndern, klicken Sie", "Um die Spielerzahl zu \344ndern, klicken Sie"}},
++    {"LABEL01", 304, 39, 0x3C15BF1Fu, {"auf das Feld", "auf das Feld", "auf das Feld"}},
++    {"LABEL01", 344, 40, 0x1BAF6538u, {"oben rechts.", "oben rechts.", "oben rechts."}},
++    {"MSG_OPE101_OK_BONEPIECE_SCAR_LA", 193, 29, 0xA14E4D9Fu, {"Mausrad drehen, um das", "Z oder X dr\374cken, um das", "Mausrad drehen, um das"}},
++    {"MSG_OPE102_SELECT_ULTRASOUND", 108, 30, 0xEA5587EEu, {"Sie Schatten mit Linksklick.", "Sie Schatten per Leertaste.", nullptr}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 78, 28, 0x585D81C3u, {"zu dr\374cken, halten Sie beide", "zu dr\374cken, dr\374cken Sie", "zu dr\374cken, halten Sie beide"}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 107, 30, 0xBD43D2C5u, {"Tasten und Maus vorschieben.", "die Taste R.", "Tasten und Maus vorschieben."}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 154, 25, 0x1D03B9B1u, {"Halten Sie die rechte", nullptr, nullptr}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 180, 26, 0xD9E6CA8Fu, {"Taste, wenn die Anzeige", "Q+Shift, wenn die Anzeige", "LT und B, wenn die Anzeige"}},
++    {"MSG_OPE202_START_1HAND", 83, 32, 0x9B74BA58u, {"einander liegen und klicken Sie", nullptr, nullptr}},
++    {"MSG_OPE202_START_1HAND", 116, 33, 0x6D1AC935u, {"mit der linken Maustaste!", "die Leertaste!", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 48, 30, 0xA68D46CCu, {"Konzentration! Sie m\374ssen", "Konzentration! Sie m\374ssen die", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 79, 24, 0x4019A590u, {"genau im richtigen", "Leertaste genau im", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 104, 26, 0xD6E5E962u, {"Moment links klicken!", "richtigen Moment dr\374cken!", nullptr}},
++    {"MSG_OPE401a_SELECT_CIRCLE", 111, 29, 0x990AA42Du, {"mit gehaltenem Klick fest.", "mit der Leertaste fest.", nullptr}},
++    {"MSG_OPE404_OK_HUGEHEMATOMA_DRAI", 268, 29, 0x277FEBC6u, {"Mausrad drehen, um sie", "Z oder X dr\374cken, um sie", "Mausrad drehen, um sie"}},
++    {"MSG_OPE404_MISS_HUGEHEMATOMA_FO", 77, 27, 0x4716E19Cu, {"Drehen Sie das Mausrad,", "Dr\374cken Sie Z oder X,", "Drehen Sie das Mausrad,"}},
++    {"MSG_OPET01_SELECT_GEL_1ST", 367, 32, 0x7792F8F3u, {"Halten Sie die linke Maustaste", "Halten Sie die Leertaste", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 82, 25, 0xE7A31A44u, {"klicken Sie links.", "dr\374cken Sie Leertaste.", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 130, 32, 0x7792F8F3u, {"Halten Sie die linke Maustaste", "Halten Sie die Leertaste", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 82, 29, 0x93CD35FDu, {"und klicken Sie links.", "und dr\374cken Sie Leertaste.", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_EVEN", 79, 31, 0xBC56BE14u, {"bevor Sie links klicken.", "bevor Sie Leertaste dr\374cken.", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_ODD", 25, 32, 0x7792F8F3u, {"Halten Sie die linke Maustaste", "Halten Sie die Leertaste", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_EVEN", 25, 34, 0x10A9A07Du, {"Lassen Sie die Taste nicht los,", "Lassen Sie die Taste nicht los,", nullptr}},
++    {"MSG_OPET01_SELECT_STITCHES", 134, 32, 0x7792F8F3u, {"Halten Sie die linke Maustaste", "Halten Sie die Leertaste", nullptr}},
++    {"MSG_OPET01_END_SUTURAL_2ND", 107, 32, 0x7792F8F3u, {"Halten Sie die linke Maustaste", "Halten Sie die Leertaste", nullptr}},
++    {"MSG_OPET01_OK_CLOSE_GEL_1ST", 178, 29, 0x93CD35FDu, {"und klicken Sie links.", "und dr\374cken Sie Leertaste.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 91, 31, 0xCC294C2Cu, {"Sie die linke Maustaste.", "Sie die Leertaste.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 200, 32, 0x6C70D546u, {"und lassen Sie die Taste los.", "und lassen Sie die Taste los.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 496, 29, 0x93CD35FDu, {"und klicken Sie links.", "und dr\374cken Sie Leertaste.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 548, 33, 0x177BD5D5u, {"Halten Sie die linke Maustaste,", "Halten Sie die Leertaste,", nullptr}},
++    {"MSG_OPET02_OK_SYRINGE_MEDICINE", 95, 25, 0xE7A31A44u, {"klicken Sie links.", "dr\374cken Sie Leertaste.", nullptr}},
++    {"MSG_OPET02_RETRY_SYRINGE_MEDICI", 75, 26, 0xF5EEAD0Eu, {"Wenn Sie die Taste beim", "Wenn Sie die Taste beim", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 29, 32, 0x7792F8F3u, {"Halten Sie die linke Maustaste", "Halten Sie die Leertaste", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 210, 28, 0x9025898Du, {"lassen Sie die Taste los.", "lassen Sie die Taste los.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 62, 32, 0x92AA9A80u, {"Glasscherbe und halten Sie", "Glasscherbe und halten Sie", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 95, 29, 0x6E193AFFu, {"die linke Maustaste.", "die Leertaste.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 147, 33, 0xFF6FAB8Du, {"Halten Sie die Taste gedr\374ckt", "Halten Sie die Taste gedr\374ckt", nullptr}},
++    {"MSG_OPET02_OK_FOREIGN_PULL", 71, 27, 0x7DF5BBD6u, {"Sie dann die Taste los.", "Sie dann die Taste los.", nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 293, 26, 0x77B71055u, {"Sie die linke Maustaste.", "Sie die Leertaste.", nullptr}},
++    {"MSG_OPET03_SELECT_LASER", 154, 33, 0x19C34187u, {"halten Sie die linke Maustaste.", "halten Sie die Leertaste.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_FINDSHADO", 187, 25, 0xE7A31A44u, {"klicken Sie links.", "dr\374cken Sie Leertaste.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_DRAIN", 25, 33, 0x177BD5D5u, {"Halten Sie die linke Maustaste,", "Halten Sie die Leertaste,", nullptr}},
++    {"MSG_OPET04_HT_START", 180, 25, 0xCBE0A70Eu, {"Zeigefinger (rechts)...", "Zeigefinger (Taste Q)...", "Zeigefinger (LT/L2)..."}},
++    {"MSG_OPET04_KEEP_Z", 74, 28, 0x9D5D44C5u, {"der anderen Hand (halten)!", "der anderen Hand (Shift)!", nullptr}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 74, 28, 0x9BA9557Bu, {"entspannen! (Rechte Taste", "entspannen! (Q und Shift", "entspannen! (LT und B"}},
++    // ita
++    {"LABEL01", 155, 39, 0x1D109DACu, {"fai clic sull'icona", "fai clic sull'icona", "fai clic sull'icona"}},
++    {"LABEL01", 195, 41, 0x44365120u, {"in alto a sinistra.", "in alto a sinistra.", "in alto a sinistra."}},
++    {"LABEL01", 280, 39, 0x1D109DACu, {"fai clic sull'icona", "fai clic sull'icona", "fai clic sull'icona"}},
++    {"LABEL01", 320, 39, 0x34E8E96Au, {"in alto a destra.", "in alto a destra.", "in alto a destra."}},
++    {"MSG_OPE101_OK_BONEPIECE_SCAR_LA", 179, 19, 0xF100504Bu, {"Usi la rotella per", "Prema Z o X per", "Usi la rotella per"}},
++    {"MSG_OPE102_SELECT_ULTRASOUND", 107, 21, 0x5D715C98u, {"faccia clic.", "prema Spazio.", nullptr}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 48, 31, 0xA38E8569u, {"Tenga i due tasti e spinga il", "Spinga in avanti con il tasto", "Tenga i due tasti e spinga il"}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 80, 33, 0xFB8F8168u, {"mouse: gli elettrodi vanno", "R: gli elettrodi devono essere", "mouse: gli elettrodi vanno"}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 134, 27, 0xA291BF6Au, {"Tenga premuto il tasto", "Prema contemporaneamente", "Prema contemporaneamente"}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 162, 35, 0x97A83AA7u, {"destro quando l'indicatore", "Q e Maiusc sin. quando l'indicatore", "LT e B quando l'indicatore"}},
++    {"MSG_OPE202_START_1HAND", 81, 27, 0xA064934Au, {"faccia clic con il tasto", "prema la barra", nullptr}},
++    {"MSG_OPE202_START_1HAND", 109, 16, 0x10F42AD3u, {"sinistro.", "spaziatrice.", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 48, 27, 0x0CA37FADu, {"Si concentri! Deve fare", nullptr, nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 76, 29, 0x52EAC613u, {"clic esattamente", "Spazio esattamente", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 106, 22, 0x71F55236u, {"al momento giusto!", "al momento giusto!", nullptr}},
++    {"MSG_OPE401a_SELECT_CIRCLE", 113, 31, 0x39F33220u, {"tenendo premuto il clic.", "tenendo premuto Spazio.", nullptr}},
++    {"MSG_OPE404_OK_HUGEHEMATOMA_DRAI", 248, 26, 0xE842B88Eu, {"Usi la rotella per trovare", "Prema Z o X per trovare", "Usi la rotella per trovare"}},
++    {"MSG_OPE404_MISS_HUGEHEMATOMA_FO", 77, 30, 0x966D29F1u, {"Usi la rotella per regolarla!", "Prema Z o X per regolarla!", "Usi la rotella per regolarla!"}},
++    {"MSG_OPET01_SELECT_GEL_1ST", 312, 30, 0xE5BDCC0Du, {"Tieni premuto il clic e", "Tieni premuto Spazio e", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 64, 29, 0x07C1E663u, {"linea d'incisione e fai", "linea d'incisione e premi", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 94, 12, 0x09266D22u, {"clic.", "Spazio.", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 129, 30, 0xE5BDCC0Du, {"Tieni premuto il clic e", "Tieni premuto Spazio e", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 58, 33, 0x565686C6u, {"della linea di incisione e fai", nullptr, nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 92, 15, 0x80E8D010u, {"clic!", "Spazio!", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_EVEN", 90, 26, 0x5AC41807u, {"di fare clic!", "di premere Spazio!", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_ODD", 25, 31, 0xC066EA8Eu, {"Mantieni premuto il clic", "Mantieni premuto Spazio", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_EVEN", 25, 27, 0xEF9A4350u, {"Non lasciare il clic", "Non lasciare Spazio", nullptr}},
++    {"MSG_OPET01_SELECT_STITCHES", 121, 30, 0xE5BDCC0Du, {"Tieni premuto il clic e", "Tieni premuto Spazio e", nullptr}},
++    {"MSG_OPET01_END_SUTURAL_2ND", 101, 28, 0xD771BB00u, {"Tieni premuto il clic", "Tieni premuto Spazio", nullptr}},
++    {"MSG_OPET01_OK_CLOSE_GEL_1ST", 179, 31, 0x7954EB5Eu, {"cursore e fai clic.", "cursore e premi Spazio.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 91, 29, 0x0B62B2BEu, {"tieni premuto il clic.", "tieni premuto Spazio.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 207, 26, 0x0FD25F76u, {"e rilascia il clic.", "e rilascia Spazio.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 466, 23, 0x26BC7ECFu, {"e fai clic.", "e premi Spazio.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 567, 15, 0x7B0D9777u, {"il clic.", "Spazio.", nullptr}},
++    {"MSG_OPET02_OK_SYRINGE_MEDICINE", 75, 34, 0xF28D2638u, {"infiammata e fai clic.", "infiammata e premi Spazio.", nullptr}},
++    {"MSG_OPET02_RETRY_SYRINGE_MEDICI", 75, 37, 0xC26D2D44u, {"Se lasci il clic mentre riempi", "Se lasci Spazio mentre riempi", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 29, 30, 0xE5BDCC0Du, {"Tieni premuto il clic e", "Tieni premuto Spazio e", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 206, 33, 0x7EE34F42u, {"all'altra, lascia il clic.", "all'altra, lascia Spazio.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 62, 34, 0x9A8F9C99u, {"di vetro e tieni premuto", "di vetro e tieni premuto", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 97, 20, 0x317CF38Au, {"il tasto sinistro.", "Spazio.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 140, 32, 0x2342CB86u, {"Tieni premuto il tasto ed", "Tieni premuto Spazio ed", nullptr}},
++    {"MSG_OPET02_OK_FOREIGN_PULL", 56, 27, 0xBDACC501u, {"e rilascia il tasto.", "e rilascia Spazio.", nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 268, 27, 0x3A8AA5E6u, {nullptr, "ematico e tieni premuto", nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 296, 12, 0x09266D22u, {"clic.", "Spazio.", nullptr}},
++    {"MSG_OPET03_SELECT_LASER", 122, 27, 0x9FFFE59Du, {nullptr, "piccolo e tieni premuto", nullptr}},
++    {"MSG_OPET03_SELECT_LASER", 150, 12, 0x09266D22u, {"clic.", "Spazio.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_FINDSHADO", 144, 31, 0xDB13CBCBu, {"l'ombra e fai clic.", "l'ombra e premi Spazio.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_DRAIN", 25, 28, 0xD771BB00u, {"Tieni premuto il clic", "Tieni premuto Spazio", nullptr}},
++    {"MSG_OPET04_HT_START", 179, 13, 0x93F221FAu, {"(t. destro)", "(tasto Q)", "(LT / L2)"}},
++    {"MSG_OPET04_KEEP_Z", 91, 13, 0xFD33E012u, {"(mantieni)", "(Maiusc)", nullptr}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 72, 33, 0xA466611Bu, {"(tieni premuto il tasto destro)", "(tieni premuti Q e Maiusc)", "(tieni premuti B e LT)"}},
++    // spa
++    {"LABEL01", 126, 44, 0x4028C5E4u, {"Para cambiar el nivel de dificultad, haz", "Para cambiar el nivel de dificultad, haz", "Para cambiar el nivel de dificultad, haz"}},
++    {"LABEL01", 171, 44, 0x9C679E6Fu, {"clic en el icono que aparece en", "clic en el icono que aparece en", "clic en el icono que aparece en"}},
++    {"LABEL01", 216, 49, 0xB02BEC07u, {"la esquina superior izquierda.", "la esquina superior izquierda.", "la esquina superior izquierda."}},
++    {"LABEL01", 271, 44, 0x53C1CDE8u, {"Para cambiar el n\372mero de jugadores, haz", "Para cambiar el n\372mero de jugadores, haz", "Para cambiar el n\372mero de jugadores, haz"}},
++    {"LABEL01", 316, 41, 0xA37E0806u, {"clic en el icono que aparece", "clic en el icono que aparece", "clic en el icono que aparece"}},
++    {"LABEL01", 358, 50, 0xEBD59246u, {"en la esquina superior derecha.", "en la esquina superior derecha.", "en la esquina superior derecha."}},
++    {"MSG_OPE101_OK_BONEPIECE_SCAR_LA", 175, 15, 0x6B07725Bu, {"Gire la rueda", "Pulse Z o X", "Gire la rueda"}},
++    {"MSG_OPE102_SELECT_ULTRASOUND", 85, 36, 0xA4C94037u, {"Si ve una sombra, haga clic.", "Si ve una sombra, pulse Espacio.", nullptr}},
++    {"MSG_OPE103_START_DEFIBRILLATOR", 48, 37, 0x982496BEu, {"Mantenga ambos botones y empuje.", "Empuje hacia delante con la tecla R.", "Mantenga ambos botones y empuje."}},
++    {"MSG_OPE103_OK_PADDLE_PUSH", 123, 33, 0x31B30306u, {"Mantenga pulsado el bot\363n derecho", "Pulse Q y May\372s izq. a la vez", "Pulse LT (L2) y B a la vez"}},
++    {"MSG_OPE202_START_1HAND", 48, 24, 0xDC6AFED2u, {"Haga clic izquierdo", "Pulse Espacio", nullptr}},
++    {"MSG_OPE202_CAUTION_2HAND", 63, 24, 0xDC6AFED2u, {"Haga clic izquierdo", "Pulse Espacio", nullptr}},
++    {"MSG_OPE401a_SELECT_CIRCLE", 107, 30, 0x2C3CB73Du, {"mientras se mantiene el clic.", "mientras se pulsa Espacio.", nullptr}},
++    {"MSG_OPE404_OK_HUGEHEMATOMA_DRAI", 259, 15, 0x6B07725Bu, {"Gire la rueda", "Pulse Z o X", "Gire la rueda"}},
++    {"MSG_OPE404_MISS_HUGEHEMATOMA_FO", 75, 23, 0xF58A6141u, {"Gire un poco la rueda", "Pulse Z o X", "Gire un poco la rueda"}},
++    {"MSG_OPET01_SELECT_GEL_1ST", 306, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 74, 20, 0xADA587C7u, {"y haz clic.", "y pulsa Espacio.", nullptr}},
++    {"MSG_OPET01_SELECT_SCALPEL", 117, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_ODD", 70, 20, 0xADA587C7u, {"y haz clic.", "y pulsa Espacio.", nullptr}},
++    {"MSG_OPET01_MISS_OVER_OPEN_EVEN", 70, 28, 0xE0A8536Eu, {"antes de hacer clic.", "antes de pulsar Espacio.", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_ODD", 25, 23, 0x93FCCEE0u, {"Sin soltar el clic,", "Sin soltar Espacio,", nullptr}},
++    {"MSG_OPET01_MISS_OPEN_EVEN", 25, 22, 0x1A3954C7u, {"No sueltes el clic", "No sueltes Espacio", nullptr}},
++    {"MSG_OPET01_SELECT_STITCHES", 118, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET01_END_SUTURAL_2ND", 86, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET01_OK_CLOSE_GEL_1ST", 145, 36, 0x2291E47Bu, {"de la pantalla. Apunta con el rat\363n", "de la pantalla. Apunta con el rat\363n", "de la pantalla. Apunta con el rat\363n"}},
++    {"MSG_OPET01_OK_CLOSE_GEL_1ST", 182, 20, 0xADA587C7u, {"y haz clic.", "y pulsa Espacio.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 87, 34, 0x850404A2u, {"Haz clic y no lo sueltes.", "Pulsa Espacio y no lo sueltes.", nullptr}},
++    {"MSG_OPET01_SELECT_BANDAGES", 205, 21, 0x5942A21Eu, {"y suelta el clic.", "y suelta Espacio.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 393, 33, 0xAC671B4Fu, {"Apunta al bote azul con el rat\363n", "Apunta al bote azul con el rat\363n", "Apunta al bote azul con el rat\363n"}},
++    {"MSG_OPET02_SELECT_SYRINGE", 427, 20, 0xADA587C7u, {"y haz clic.", "y pulsa Espacio.", nullptr}},
++    {"MSG_OPET02_SELECT_SYRINGE", 470, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET02_OK_SYRINGE_MEDICINE", 83, 20, 0xADA587C7u, {"y haz clic.", "y pulsa Espacio.", nullptr}},
++    {"MSG_OPET02_RETRY_SYRINGE_MEDICI", 75, 22, 0x932C9CC8u, {"Si sueltas el clic", "Si sueltas Espacio", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 29, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET02_SELECT_STITCHES", 182, 19, 0x92F70A11u, {"suelta el clic.", "suelta Espacio.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 78, 36, 0xF91F95CEu, {"y mant\351n el clic izquierdo.", "y mant\351n pulsado Espacio.", nullptr}},
++    {"MSG_OPET02_SELECT_FORCEPS", 137, 32, 0xA9FAC7E1u, {"Mant\351n pulsado el bot\363n", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET02_OK_FOREIGN_PULL", 47, 24, 0xC44AA13Au, {"y suelta el bot\363n.", "y suelta Espacio.", nullptr}},
++    {"MSG_OPET03_SELECT_DRAIN1", 259, 29, 0x86809CA1u, {"y mant\351n el clic izquierdo.", "y mant\351n pulsado Espacio.", nullptr}},
++    {"MSG_OPET03_SELECT_LASER", 136, 29, 0x86809CA1u, {"y mant\351n el clic izquierdo.", "y mant\351n pulsado Espacio.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_FINDSHADO", 148, 20, 0xADA587C7u, {"y haz clic.", "y pulsa Espacio.", nullptr}},
++    {"MSG_OPET03_STEP_TUMOR_DRAIN", 25, 26, 0x2C187714u, {"Mant\351n el clic izquierdo", "Mant\351n pulsado Espacio", nullptr}},
++    {"MSG_OPET04_HT_START", 187, 10, 0xBA815E1Au, {"(Clic der)", "(Tecla Q)", "(LT / L2)"}},
++    {"MSG_OPET04_KEEP_Z", 98, 11, 0x7593AFE8u, {"(Mant\351n).", "(May\372s).", nullptr}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 75, 21, 0x49CB570Du, {"(Mant\351n pulsado el", "(Mant\351n pulsados", "(Mant\351n pulsados"}},
++    {"MSG_OPET04_CAUTION_Z_RELEASE", 97, 16, 0xFE646C99u, {"bot\363n derecho).", "Q y May\372s).", "LT y B)."}},
++};
++
++constexpr uint32_t kNameSize = 0x24u;
++constexpr uint32_t kEntrySize = 0x40u;
++
++uint32_t Fnv1a(const uint8_t* data, size_t size) {
++    uint32_t value = 0x811C9DC5u;
++    for (size_t i = 0; i < size; ++i) {
++        value = (value ^ data[i]) * 0x01000193u;
++    }
++    return value;
++}
++
++uint32_t Big32(const uint8_t* at) {
++    return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
++}
++
++// The first player has a real Wii Remote: the game's lines already name its buttons.
++bool RealRemote() {
++    constexpr size_t kFirstPlayer = 0;
++    return Wiimote::Slot(kFirstPlayer).attached;
++}
++
++void RewriteMessage(std::string_view name, uint8_t* message, uint32_t size) {
++    const size_t mode = static_cast<size_t>(Bluetooth::CurrentControlMode());
++    for (const Rewrite& rewrite : kRewrites) {
++        const char* newLine = rewrite.lines[mode];
++        if (newLine == nullptr || name != rewrite.message || rewrite.offset > size ||
++            rewrite.length > size - rewrite.offset ||
++            Fnv1a(message + rewrite.offset, rewrite.length) != rewrite.hash) {
++            continue;
++        }
++        std::string text(newLine);
++        text.resize(rewrite.length, ' ');
++        std::memcpy(message + rewrite.offset, text.data(), text.size());
++    }
++}
++
++std::string_view NameOf(const uint8_t* entry) {
++    const char* name = reinterpret_cast<const char*>(entry);
++    size_t length = 0;
++    while (length < kNameSize && name[length] != '\0') {
++        ++length;
++    }
++    return {name, length};
++}
++
++void RewriteOpened(uint32_t file, uint32_t index) {
++    constexpr uint32_t kHeaderSize = 0x30u;
++    const uint8_t* header = Memory::GetPointer(file, kHeaderSize);
++    if (header == nullptr || std::memcmp(header + 4, "MSG2", 4) != 0 || index >= Big32(header + 0x28)) {
++        return;
++    }
++    const uint8_t* entry = Memory::GetPointer(file + Big32(header + 0x2C) + index * kEntrySize, kEntrySize);
++    if (entry == nullptr) {
++        return;
++    }
++    const uint32_t size = Big32(entry + 0x24);
++    if (uint8_t* message = Memory::GetPointer(file + Big32(entry + 0x28), size)) {
++        RewriteMessage(NameOf(entry), message, size);
++    }
++}
++
++} // namespace
++
++void RewriteRead(const std::string& name, uint64_t fileOffset, std::vector<uint8_t>& block) {
++    if (!name.starts_with("explanation_") || fileOffset != 0 || block.size() < 0x30 || RealRemote() ||
++        std::memcmp(block.data() + 4, "MSG2", 4) != 0) {
++        return;
++    }
++    const uint32_t count = Big32(block.data() + 0x28);
++    uint64_t at = Big32(block.data() + 0x2C);
++    for (uint32_t i = 0; i < count && at + kEntrySize <= block.size(); ++i, at += kEntrySize) {
++        const uint8_t* entry = block.data() + at;
++        const uint32_t size = Big32(entry + 0x24);
++        const uint64_t start = Big32(entry + 0x28);
++        if (start + size <= block.size()) {
++            RewriteMessage(NameOf(entry), block.data() + start, size);
++        }
++    }
++}
++
++} // namespace NewBloodControlTexts
++
++extern "C" void NewBloodOpenPage(CpuContext* ctx) {
++    if (!NewBloodControlTexts::RealRemote()) {
++        NewBloodControlTexts::RewriteOpened(ctx->gpr[7], ctx->gpr[5]);
++    }
++    NewBloodComfort::PageOpened();
++    GuestFunctions::BaseTranslation(0x80177D10u)(ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80177D10, NewBloodOpenPage);
+diff --git a/runtime/src/hle/game_mods/new_blood_mods.h b/runtime/src/hle/game_mods/new_blood_mods.h
+index 3ea8391..3e986ed 100644
+--- a/runtime/src/hle/game_mods/new_blood_mods.h
++++ b/runtime/src/hle/game_mods/new_blood_mods.h
+@@ -1,14 +1,26 @@
+-// The New Blood mods that share a panel in F10 > Mods and the game's hooks (new_blood_*.cpp).
+-#pragma once
+-
+-#include "guest_abi/cpu_context.h"
+-
+-#include <cstdint>
+-
+-namespace NewBloodQuickStart {
+-void DrawSettings();
+-bool RunTitle(CpuContext* ctx);
+-bool RunEpisodeSetUp(CpuContext* ctx);
+-bool RunEpisodeChoice(CpuContext* ctx);
+-void RunStartEpisode(uint32_t function, CpuContext* ctx);
+-} // namespace NewBloodQuickStart
++// The New Blood mods that share a panel in F10 > Mods and the game's hooks (new_blood_*.cpp).
++#pragma once
++
++#include "guest_abi/cpu_context.h"
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace NewBloodQuickStart {
++void DrawSettings();
++bool RunTitle(CpuContext* ctx);
++bool RunEpisodeSetUp(CpuContext* ctx);
++bool RunEpisodeChoice(CpuContext* ctx);
++void RunStartEpisode(uint32_t function, CpuContext* ctx);
++} // namespace NewBloodQuickStart
++
++namespace NewBloodComfort {
++// Every time the game opens a page of a message.
++void PageOpened();
++} // namespace NewBloodComfort
++
++namespace NewBloodControlTexts {
++// With what a disc read brings in, before it reaches the game: rewrites the episode menu's help.
++void RewriteRead(const std::string& name, uint64_t fileOffset, std::vector<uint8_t>& block);
++} // namespace NewBloodControlTexts
+diff --git a/runtime/src/hle/game_mods/trauma_center_control_texts.cpp b/runtime/src/hle/game_mods/trauma_center_control_texts.cpp
+index ebfc2b9..4bab087 100644
+--- a/runtime/src/hle/game_mods/trauma_center_control_texts.cpp
++++ b/runtime/src/hle/game_mods/trauma_center_control_texts.cpp
+@@ -1,281 +1,287 @@
+-// Trauma Center: Second Opinion: the tutorial lines that name the Wii Remote's buttons, rewritten for
+-// the control mode the player chose (F10, Controller settings, Controls).
+-//
+-// A handful of lines in the operation dialogue and on the episode menu tell the player which button
+-// to press: "(A and B Buttons)" to grip with the forceps, "(Z Button)" and "(B Button)" for the
+-// Healing Touch, and so on. Others tell the player to move the Wii Remote: push the defibrillator's
+-// paddles toward the screen, turn the screws and the bone fragments, pull out the bomb's plugs. When
+-// the game reads those files from the disc, each such line is replaced, in the block just read, by
+-// one that names the mouse, the keyboard or the controller.
+-//
+-// Both discs: the USA one (RKDEEB, English) and the European one (RKDP01), which has the same files
+-// once per language (msg_ope_en.pak, _fr, _ge, _it, _sp, and the same for explanation_xx.bm2). Its
+-// lines are in Windows-1252, the encoding of its text and its font.
+-//
+-// A new line is never longer than the one it replaces; a shorter one is padded with spaces. So every
+-// file keeps its size and layout, and nothing else in it moves. The table below gives, for each
+-// line, its file, where it starts, its length and a hash of it (made by tools/control_texts.py from
+-// the disc): before a line is touched, the disc's own bytes there are checked against that hash, so a
+-// different version of the game is simply left alone. The game's own text is not in this file.
+-//
+-// The files are read when the game starts, so a new control mode shows in the texts after a restart.
+-// A real Wii Remote on the first player's channel at that moment (paired in F10, Controller settings,
+-// Wii Remote setup) is played the way the game describes, so then every line stays the game's own.
+-//
+-// Los textos de los tutoriales que nombran botones del Wii Remote o piden moverlo se cambian, al
+-// leerlos del disco, por unos que nombran el mouse, el teclado o el control, según el modo elegido en
+-// F10, en el disco de EE. UU. y en los cinco idiomas del europeo. Con un Wii Remote real conectado se
+-// quedan los textos originales.
+-
+-#include "hle/game_mods/trauma_center_control_texts.h"
+-
+-#include "bluetooth/emulated_remote_host.h"
+-#include "guest_abi/guest_region.h"
+-#include "runtime_log.h"
+-#include "wiimote_host.h"
+-
+-#include <algorithm>
+-#include <array>
+-#include <cstring>
+-#include <fstream>
+-#include <map>
+-#include <mutex>
+-#include <string>
+-
+-namespace TraumaCenterControlTexts {
+-namespace {
+-
+-struct Rewrite {
+-    const char* file;      // the file's name on the disc
+-    uint64_t offset;       // where the line starts in that file
+-    uint32_t length;       // the line's length, without its ending zero
+-    uint32_t hash;         // FNV-1a of the line as the disc has it
+-    // The new line for mouse only, mouse and keyboard, mouse and controller (ControlMode's order);
+-    // nullptr keeps the disc's line.
+-    std::array<const char*, 3> lines;
+-};
+-
+-constexpr Rewrite kRewrites[] = {
+-    // Generated by tools/control_texts.py. The USA disc (RKDEEB):
+-    {"msg_ope.pak", 45759, 41, 0x97634E2Fu, {"Grip the glass fragments by holding down", "Grip the glass fragments by holding down", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
+-    {"msg_ope.pak", 45801, 31, 0x48A3629Eu, {"the left button for a moment.", "Space, or the left button.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
+-    {"msg_ope.pak", 54626, 43, 0x2215F6AFu, {"You can activate the ultrasound with the", "You can activate the ultrasound with", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
+-    {"msg_ope.pak", 54670, 13, 0x2B3FA558u, {"right button.", "Left Shift.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
+-    {"msg_ope.pak", 67151, 34, 0x7B5D3A7Bu, {"click to activate it.", "click to activate it.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
+-    {"msg_ope.pak", 76791, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_START_OPE line 5
+-    {"msg_ope.pak", 76834, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_START_OPE line 6
+-    {"msg_ope.pak", 76965, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
+-    {"msg_ope.pak", 77008, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
+-    {"msg_ope.pak", 77600, 41, 0x90A8BDA3u, {"and hold the right mouse button down.", "Left Shift and Q at the same time.", "the B Button and LT (L2) together."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
+-    {"msg_ope.pak", 77671, 44, 0xD95401EBu, {"You apply the shock with the right button", "You apply the shock with Left Shift and Q", "You apply the shock with B and LT (L2)"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
+-    {"msg_ope.pak", 86561, 32, 0x8939946Au, {"Let's see... I think I held down", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
+-    {"msg_ope.pak", 86594, 25, 0x3107DFCFu, {"the right button...", "index finger...(Q key)", "index finger...(LT / L2)"}}, // MSG_OPE203_START_OPE line 5
+-    {"msg_ope.pak", 86711, 36, 0x8E6CCDAFu, {"Kept it held down... (right button)", "Tense my other hand... (Left Shift)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
+-    {"msg_ope.pak", 86836, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
+-    {"msg_ope.pak", 86891, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
+-    {"msg_ope.pak", 87134, 10, 0x441CBD00u, {"(hold it)", "(L. Shift)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
+-    {"msg_ope.pak", 122002, 41, 0xC7B7DE44u, {"Hold left click on a screw, then turn the", "Scalpel on a screw: hold Space, and turn", "Hold left click on a screw, then turn the"}}, // MSG_OPE306_START_OPE line 6
+-    {"msg_ope.pak", 122044, 11, 0x605515ADu, {"mouse wheel", "with Z/X.", "mouse wheel"}}, // MSG_OPE306_START_OPE line 7
+-    {"msg_ope.pak", 124703, 35, 0xB7DAE94Fu, {"Hold left click on a plug, then the", "Hold Space on a plug and press F.", "Hold left click on a plug, then the"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
+-    {"msg_ope.pak", 124739, 27, 0xC8CE5DEDu, {"right too, pull mouse back.", nullptr, "right too, pull mouse back."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
+-    {"msg_ope.pak", 124815, 42, 0x8C542E89u, {"...then over another socket, hold both", "...then hold it over a socket and press R.", "...then over another socket, hold both"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
+-    {"msg_ope.pak", 124858, 27, 0xEFA4FEB3u, {"buttons and push the mouse.", "It isn't complicated.", "buttons and push the mouse."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
+-    {"msg_ope.pak", 243198, 30, 0x40883D7Bu, {"(hold click, turn mouse wheel)", "(hold Space, turn with Z/X)", "(hold click, turn mouse wheel)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
+-    {"explanation_eng.bm2", 378, 35, 0x4B053E4Fu, {"Middle or side mouse button changes", nullptr, nullptr}}, // LABEL01 line 2
+-    {"explanation_eng.bm2", 414, 29, 0x13EEDF86u, {"the difficulty mode.", "mode with the Q or E keys.", "mode with LT or RT (L2/R2)."}}, // LABEL01 line 3
+-    // The European disc (RKDP01), in Windows-1252:
+-    {"msg_ope_en.pak", 45759, 41, 0x97634E2Fu, {"Grip the glass fragments by holding down", "Grip the glass fragments by holding down", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
+-    {"msg_ope_en.pak", 45801, 31, 0x48A3629Eu, {"the left button for a moment.", "Space, or the left button.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
+-    {"msg_ope_en.pak", 54626, 43, 0x2215F6AFu, {"You can activate the ultrasound with a", "You can activate the ultrasound with a", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
+-    {"msg_ope_en.pak", 54670, 13, 0xB1D105E5u, {"click.", "click.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
+-    {"msg_ope_en.pak", 67151, 34, 0x7B5D3A7Bu, {"click to activate it.", "click to activate it.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
+-    {"msg_ope_en.pak", 76791, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_START_OPE line 5
+-    {"msg_ope_en.pak", 76834, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_START_OPE line 6
+-    {"msg_ope_en.pak", 76965, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
+-    {"msg_ope_en.pak", 77008, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
+-    {"msg_ope_en.pak", 77600, 41, 0x90A8BDA3u, {"and hold the right mouse button down.", "Left Shift and Q at the same time.", "the B Button and LT (L2) together."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
+-    {"msg_ope_en.pak", 77671, 44, 0xD95401EBu, {"You apply the shock with the right button", "You apply the shock with Left Shift and Q", "You apply the shock with B and LT (L2)"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
+-    {"msg_ope_en.pak", 86561, 32, 0x8939946Au, {"Let's see... I think I held down", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
+-    {"msg_ope_en.pak", 86594, 25, 0x3107DFCFu, {"the right button...", "index finger...(Q key)", "index finger...(LT / L2)"}}, // MSG_OPE203_START_OPE line 5
+-    {"msg_ope_en.pak", 86711, 36, 0x8E6CCDAFu, {"Kept it held down... (right button)", "Tense my other hand... (Left Shift)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
+-    {"msg_ope_en.pak", 86836, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
+-    {"msg_ope_en.pak", 86891, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
+-    {"msg_ope_en.pak", 87134, 10, 0x441CBD00u, {"(hold it)", "(L. Shift)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
+-    {"msg_ope_en.pak", 121938, 41, 0xC7B7DE44u, {"Hold left click on a screw, then turn the", "Scalpel on a screw: hold Space, and turn", "Hold left click on a screw, then turn the"}}, // MSG_OPE306_START_OPE line 6
+-    {"msg_ope_en.pak", 121980, 11, 0x605515ADu, {"mouse wheel", "with Z/X.", "mouse wheel"}}, // MSG_OPE306_START_OPE line 7
+-    {"msg_ope_en.pak", 124639, 35, 0xB7DAE94Fu, {"Hold left click on a plug, then the", "Hold Space on a plug and press F.", "Hold left click on a plug, then the"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
+-    {"msg_ope_en.pak", 124675, 27, 0xC8CE5DEDu, {"right too, pull mouse back.", nullptr, "right too, pull mouse back."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
+-    {"msg_ope_en.pak", 124751, 42, 0x8C542E89u, {"...then over another socket, hold both", "...then hold it over a socket and press R.", "...then over another socket, hold both"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
+-    {"msg_ope_en.pak", 124794, 27, 0xEFA4FEB3u, {"buttons and push the mouse.", "It isn't complicated.", "buttons and push the mouse."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
+-    {"msg_ope_en.pak", 243077, 30, 0x40883D7Bu, {"(hold click, turn mouse wheel)", "(hold Space, turn with Z/X)", "(hold click, turn mouse wheel)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
+-    {"explanation_en.bm2", 378, 35, 0x4B053E4Fu, {"Middle or side mouse button changes", nullptr, nullptr}}, // LABEL01 line 2
+-    {"explanation_en.bm2", 414, 29, 0x13EEDF86u, {"the difficulty mode.", "mode with the Q or E keys.", "mode with LT or RT (L2/R2)."}}, // LABEL01 line 3
+-    {"msg_ope_sp.pak", 46440, 38, 0x413CE89Au, {"Coja los trozos manteniendo pulsado", "Coja los trozos manteniendo pulsado", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
+-    {"msg_ope_sp.pak", 46479, 34, 0x7A36C389u, {"el bot\363n izquierdo del rat\363n.", "Espacio o el bot\363n izquierdo.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
+-    {"msg_ope_sp.pak", 55599, 37, 0x01843935u, {"Puede activar el ultrasonido haciendo", "Puede activar el ultrasonido haciendo", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
+-    {"msg_ope_sp.pak", 55637, 11, 0xB38EDB1Fu, {"un clic.", "un clic.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
+-    {"msg_ope_sp.pak", 68460, 39, 0xDCE45E2Du, {"haga clic para activar la lente.", "haga clic para activar la lente.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
+-    {"msg_ope_sp.pak", 78059, 39, 0xD1C01F1Eu, {"Mant\351n los dos botones del rat\363n y", "Primero, pulsa R para mover las placas", "Mant\351n los dos botones del rat\363n y"}}, // MSG_OPE108_START_OPE line 3
+-    {"msg_ope_sp.pak", 78099, 40, 0xFFB4F2AEu, {"emp\372jalo lejos de ti, hasta el pecho.", "hacia el pecho del paciente.", "emp\372jalo lejos de ti, hasta el pecho."}}, // MSG_OPE108_START_OPE line 4
+-    {"msg_ope_sp.pak", 78233, 39, 0xD1C01F1Eu, {"Mant\351n los dos botones del rat\363n y", "Primero, pulsa R para mover las placas", "Mant\351n los dos botones del rat\363n y"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 1
+-    {"msg_ope_sp.pak", 78273, 40, 0xFFB4F2AEu, {"emp\372jalo lejos de ti, hasta el pecho.", "hacia el pecho del paciente.", "emp\372jalo lejos de ti, hasta el pecho."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
+-    {"msg_ope_sp.pak", 78900, 33, 0x82F8A792u, {"mant\351n pulsado el bot\363n derecho.", "pulsa a la vez May\372s izq. y Q.", "pulsa a la vez B y LT (L2)."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 16
+-    {"msg_ope_sp.pak", 78953, 38, 0x58855E06u, {"La descarga se aplica con el bot\363n", "La descarga se aplica pulsando May\372s", "La descarga se aplica pulsando B y LT"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 18
+-    {"msg_ope_sp.pak", 78992, 42, 0xECFBA38Bu, {"derecho cuando las placas est\341n colocadas.", "izq. y Q con las placas colocadas.", "(L2) cuando las placas est\341n colocadas."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
+-    {"msg_ope_sp.pak", 87974, 32, 0x07413E22u, {"Eso es... Creo que mantuve el", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
+-    {"msg_ope_sp.pak", 88007, 19, 0xC2D9A6F0u, {"bot\363n derecho...", "\355ndice... (tecla Q)", "\355ndice... (LT / L2)"}}, // MSG_OPE203_START_OPE line 5
+-    {"msg_ope_sp.pak", 88112, 28, 0x7EC306EDu, {"Sin soltarlo (bot\363n derecho)", "de la otra mano (May\372s izq.)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
+-    {"msg_ope_sp.pak", 88235, 9, 0x032AE19Eu, {"(mant\351n)", "(tecla Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
+-    {"msg_ope_sp.pak", 88278, 9, 0x032AE19Eu, {"(mant\351n)", "(tecla Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
+-    {"msg_ope_sp.pak", 88496, 9, 0x83169066u, {"(mant\351n)", "(May\372s)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 3
+-    {"msg_ope_sp.pak", 123130, 37, 0xEE8F22C8u, {"Mant\351n clic izq. en un tornillo, gira", "Mant\351n clic izq. en un tornillo, gira", "Mant\351n clic izq. en un tornillo, gira"}}, // MSG_OPE306_START_OPE line 6
+-    {"msg_ope_sp.pak", 123168, 22, 0xEE36ECA0u, {"la rueda del rat\363n.", "Espacio, gira con Z/X.", "la rueda del rat\363n."}}, // MSG_OPE306_START_OPE line 7
+-    {"msg_ope_sp.pak", 125767, 28, 0x61EEC436u, {"Clic izq. sostenido en una,", "Con Espacio en una clavija,", "Clic izq. sostenido en una,"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
+-    {"msg_ope_sp.pak", 125796, 27, 0x444C5461u, {"y el derecho; rat\363n atr\341s.", "pulsa F para sacarla.", "y el derecho; rat\363n atr\341s."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
+-    {"msg_ope_sp.pak", 125872, 43, 0x7A22766Eu, {"Luego, sobre otro orificio, mant\351n los dos", "Ahora ponla sobre otro orificio y pulsa R.", "Luego, sobre otro orificio, mant\351n los dos"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
+-    {"msg_ope_sp.pak", 125916, 27, 0xE5C06F8Cu, {"botones y empuja el rat\363n.", nullptr, "botones y empuja el rat\363n."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
+-    {"msg_ope_sp.pak", 245374, 44, 0x11CBF596u, {"que girarlos (sin soltar, rueda del rat\363n).", "que girarlos: sin soltar Espacio, Z o X.", "que girarlos (sin soltar, rueda del rat\363n)."}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
+-    {"explanation_sp.bm2", 387, 34, 0x245E66B2u, {"Bot\363n central o lateral del rat\363n:", nullptr, nullptr}}, // LABEL01 line 2
+-    {"explanation_sp.bm2", 422, 33, 0x0B0579E8u, {"cambia el nivel de dificultad.", "dificultad con las teclas Q o E.", "dificultad con LT o RT (L2/R2)."}}, // LABEL01 line 3
+-    {"msg_ope_fr.pak", 48028, 42, 0xCE7C6EA0u, {"Attrapez les morceaux de verre en gardant", "Attrapez les morceaux de verre en gardant", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
+-    {"msg_ope_fr.pak", 48071, 42, 0x8C53BA86u, {"le bouton gauche enfonc\351, puis", "Espace ou le bouton gauche enfonc\351, puis", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
+-    {"msg_ope_fr.pak", 57618, 38, 0xBDC6B8D5u, {"vous suffit de cliquer.", "vous suffit de cliquer.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
+-    {"msg_ope_fr.pak", 71334, 43, 0x520881E3u, {"S\351lectionnez la zone \340 grossir puis cliquez", "S\351lectionnez la zone \340 grossir puis cliquez", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 0
+-    {"msg_ope_fr.pak", 71378, 38, 0x2BD285FCu, {"pour activer la loupe.", "pour activer la loupe.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
+-    {"msg_ope_fr.pak", 81490, 45, 0x381735EEu, {"Gardez les deux boutons enfonc\351s et poussez", "Appuyez sur R pour placer les palettes", "Gardez les deux boutons enfonc\351s et poussez"}}, // MSG_OPE108_START_OPE line 5
+-    {"msg_ope_fr.pak", 81536, 27, 0xFE0B86A0u, {"la souris vers l'avant.", nullptr, "la souris vers l'avant."}}, // MSG_OPE108_START_OPE line 6
+-    {"msg_ope_fr.pak", 81680, 45, 0x381735EEu, {"Gardez les deux boutons enfonc\351s et poussez", "Appuyez sur R pour placer les palettes", "Gardez les deux boutons enfonc\351s et poussez"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
+-    {"msg_ope_fr.pak", 81726, 27, 0xFE0B86A0u, {"la souris vers l'avant.", nullptr, "la souris vers l'avant."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
+-    {"msg_ope_fr.pak", 82320, 37, 0xAFCB0B89u, {"patient, gardez le bouton droit de la", "patient, appuyez simultan\351ment sur", nullptr}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
+-    {"msg_ope_fr.pak", 82363, 39, 0x0C8AFA5Du, {"souris enfonc\351. C'est compris?", "Maj gauche et Q. C'est compris?", "bouton B et LT (L2). C'est compris?"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 18
+-    {"msg_ope_fr.pak", 82408, 42, 0xF0EF7A7Fu, {"Gardez le bouton droit quand les palettes", "Pressez Maj gauche et Q quand les palettes", "Pressez B et LT (L2) quand les palettes"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
+-    {"msg_ope_fr.pak", 91953, 38, 0xAA9542F6u, {"Voyons voir... Je crois que j'ai tenu", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
+-    {"msg_ope_fr.pak", 91992, 32, 0xB6C91D03u, {"le bouton droit enfonc\351...", "servi de mon index (touche Q)...", "servi de mon index (LT / L2)..."}}, // MSG_OPE203_START_OPE line 5
+-    {"msg_ope_fr.pak", 92106, 32, 0x7205EBBBu, {"sans le rel\342cher (bouton droit)", "l'autre main (Maj gauche) aussi", nullptr}}, // MSG_OPE203_KEEP_Z line 1
+-    {"msg_ope_fr.pak", 92228, 10, 0x3C23E049u, {"(tenez-le)", "(touche Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
+-    {"msg_ope_fr.pak", 92281, 10, 0x3C23E049u, {"(tenez-le)", "(touche Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
+-    {"msg_ope_fr.pak", 92501, 10, 0x40C3CD41u, {"(tenez-le)", "(Maj g.)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
+-    {"msg_ope_fr.pak", 129119, 34, 0xCA36CB64u, {"Scalpel sur une vis, garde le clic", "Scalpel sur une vis, garde Espace", "Scalpel sur une vis, garde le clic"}}, // MSG_OPE306_START_OPE line 6
+-    {"msg_ope_fr.pak", 129154, 28, 0xB3B0D09Cu, {"et tourne la molette.", "et tourne avec Z ou X.", "et tourne la molette."}}, // MSG_OPE306_START_OPE line 7
+-    {"msg_ope_fr.pak", 131891, 39, 0xAFF1D597u, {"Attrape une fiche, puis clic droit et", "Espace sur une fiche, puis appuie sur", "Attrape une fiche, puis clic droit et"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
+-    {"msg_ope_fr.pak", 131931, 16, 0x773197BDu, {"tire la souris.", "F, et elle sort.", "tire la souris."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
+-    {"msg_ope_fr.pak", 132030, 36, 0xE29B89FAu, {"emplacement: clic droit et pousse.", "emplacement et appuie sur R.", "emplacement: clic droit et pousse."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
+-    {"msg_ope_fr.pak", 256275, 38, 0xA952E2D5u, {"(garder le clic, tourner la molette)", "(garder Espace, tourner avec Z ou X)", "(garder le clic, tourner la molette)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
+-    {"explanation_fr.bm2", 385, 35, 0x50721167u, {"Les boutons du milieu ou lat\351raux", "Les touches Q ou E permettent aussi", "LT ou RT (L2/R2) permettent aussi"}}, // LABEL01 line 2
+-    {"explanation_fr.bm2", 421, 40, 0x499B0874u, {"de la souris changent la difficult\351.", nullptr, nullptr}}, // LABEL01 line 3
+-    {"msg_ope_ge.pak", 47263, 27, 0x5EB79B47u, {"Halten Sie die linke Taste,", "Halten Sie die Leertaste,", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
+-    {"msg_ope_ge.pak", 56444, 30, 0x16CF06E9u, {"indem Sie klicken.", "indem Sie klicken.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
+-    {"msg_ope_ge.pak", 69404, 30, 0xB0BF114Bu, {"Klicken Sie, um in", "Klicken Sie, um in", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 2
+-    {"msg_ope_ge.pak", 79150, 27, 0xE01381EAu, {"Halten Sie beide Maustasten", "Mit R legen Sie die Paddles", "Halten Sie beide Maustasten"}}, // MSG_OPE108_START_OPE line 6
+-    {"msg_ope_ge.pak", 79178, 31, 0x283E3EC5u, {"und schieben Sie die Maus vor.", "auf die Brust des Patienten.", "und schieben Sie die Maus vor."}}, // MSG_OPE108_START_OPE line 7
+-    {"msg_ope_ge.pak", 79327, 27, 0xE01381EAu, {"Halten Sie beide Maustasten", "Mit R legen Sie die Paddles", "Halten Sie beide Maustasten"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
+-    {"msg_ope_ge.pak", 79355, 31, 0x283E3EC5u, {"und schieben Sie die Maus vor.", "auf die Brust des Patienten.", "und schieben Sie die Maus vor."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
+-    {"msg_ope_ge.pak", 79908, 32, 0xB11DA3E8u, {"Halten Sie die rechte Taste,", "Dr\374cken Sie gleichzeitig Q und", "Dr\374cken Sie gleichzeitig B und"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 16
+-    {"msg_ope_ge.pak", 79941, 31, 0x0ADE39AFu, {"um Strom zu geben!", "Shift links, um Strom zu geben!", "LT (L2), um Strom zu geben!"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
+-    {"msg_ope_ge.pak", 80005, 34, 0x9FFF540Au, {"Halten Sie die rechte Taste,", "Dr\374cken Sie Shift links und Q,", "Dr\374cken Sie B und LT (L2),"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
+-    {"msg_ope_ge.pak", 89259, 36, 0x697C7912u, {"Also... ich hielt wohl die", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
+-    {"msg_ope_ge.pak", 89296, 33, 0x17D63DE7u, {"rechte Taste gedr\374ckt...", "Zeigefinger gekr\374mmt... (Taste Q)", "Zeigefinger gekr\374mmt... (LT / L2)"}}, // MSG_OPE203_START_OPE line 5
+-    {"msg_ope_ge.pak", 89410, 29, 0x1282894Du, {"Weiter gehalten... (rechts)", "Zeigefinger auch... (Shift)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
+-    {"msg_ope_ge.pak", 89524, 9, 0x395EEEE5u, {"(halten)", "(Taste Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
+-    {"msg_ope_ge.pak", 89574, 9, 0x395EEEE5u, {"(halten)", "(Taste Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
+-    {"msg_ope_ge.pak", 89795, 9, 0x764ACD7Du, {"(halten)", "(Shift)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 3
+-    {"msg_ope_ge.pak", 125762, 41, 0xEE0952A7u, {"Skalpell auf eine Schraube, Klick halten", "Skalpell auf eine Schraube, Leertaste", "Skalpell auf eine Schraube, Klick halten"}}, // MSG_OPE306_START_OPE line 6
+-    {"msg_ope_ge.pak", 125804, 35, 0xDD577E93u, {"und das Mausrad drehen.", "halten und mit Z oder X drehen.", "und das Mausrad drehen."}}, // MSG_OPE306_START_OPE line 7
+-    {"msg_ope_ge.pak", 128542, 33, 0x313E72CBu, {"Stift greifen, rechte Taste dazu", "Leertaste auf einem Stift halten", "Stift greifen, rechte Taste dazu"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
+-    {"msg_ope_ge.pak", 128576, 31, 0x86CFEF6Du, {"und die Maus zur\374ckziehen.", "und F dr\374cken.", "und die Maus zur\374ckziehen."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
+-    {"msg_ope_ge.pak", 128693, 34, 0x1054BA28u, {"eine andere: Rechtsklick, Maus vor", "eine andere und dr\374cken R.", "eine andere: Rechtsklick, Maus vor"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
+-    {"msg_ope_ge.pak", 251046, 32, 0xDD1A1451u, {"(Klick halten, Mausrad drehen)", "(Leertaste halten, Z oder X)", "(Klick halten, Mausrad drehen)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
+-    {"explanation_ge.bm2", 455, 36, 0xB3D11547u, {"mit der Mitteltaste der Maus \344ndern.", "mit den Tasten Q und E \344ndern.", "mit LT und RT (L2/R2) \344ndern."}}, // LABEL01 line 4
+-    {"msg_ope_it.pak", 46782, 33, 0x279E1075u, {"Afferrali tenendo premuto il", "Afferrali tenendo premuto", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
+-    {"msg_ope_it.pak", 46816, 34, 0xD55ED7FDu, {"tasto sinistro del mouse.", "Spazio o il tasto sinistro.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
+-    {"msg_ope_it.pak", 55920, 34, 0xD8925D1Eu, {"Puoi usare gli ultrasuoni con un", "Puoi usare gli ultrasuoni con un", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
+-    {"msg_ope_it.pak", 55955, 14, 0x0CFA512Du, {"clic.", "clic.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
+-    {"msg_ope_it.pak", 68860, 36, 0x92BB0096u, {"e faccia clic per attivarlo.", "e faccia clic per attivarlo.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
+-    {"msg_ope_it.pak", 78578, 35, 0x11F518D9u, {"Tenga premuti i due tasti e sposti", "Innanzi tutto, prema R per mettere", "Tenga premuti i due tasti e sposti"}}, // MSG_OPE108_START_OPE line 5
+-    {"msg_ope_it.pak", 78614, 23, 0x3D56EBF2u, {"il mouse in avanti.", "le piastre sul petto.", "il mouse in avanti."}}, // MSG_OPE108_START_OPE line 6
+-    {"msg_ope_it.pak", 78746, 35, 0x11F518D9u, {"Tenga premuti i due tasti e sposti", "Innanzi tutto, prema R per mettere", "Tenga premuti i due tasti e sposti"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
+-    {"msg_ope_it.pak", 78782, 23, 0x3D56EBF2u, {"il mouse in avanti.", "le piastre sul petto.", "il mouse in avanti."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
+-    {"msg_ope_it.pak", 79337, 35, 0x223A3A22u, {"poi tenga premuto il tasto destro.", "poi prema insieme Maiusc sin. e Q.", "poi prema insieme B e LT (L2)."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
+-    {"msg_ope_it.pak", 79394, 44, 0xCFC8CC91u, {"La defibrillazione avviene tenendo premuto", "La defibrillazione avviene premendo", "La defibrillazione avviene premendo"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
+-    {"msg_ope_it.pak", 79439, 39, 0x914843DEu, {"il tasto destro con le piastre a posto.", "Maiusc sin. e Q, piastre in posizione.", "B e LT (L2), piastre in posizione."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 20
+-    {"msg_ope_it.pak", 88429, 33, 0xF65A0FBFu, {"Vediamo... Credo di aver tenuto", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
+-    {"msg_ope_it.pak", 88463, 27, 0xB2B3A6AEu, {"premuto il tasto destro...", "dito indice (tasto Q)...", "dito indice (LT / L2)..."}}, // MSG_OPE203_START_OPE line 5
+-    {"msg_ope_it.pak", 88568, 43, 0xE9CC9A79u, {"L'ho tenuto premuto... (tasto destro)", "Ho usato anche l'altro indice (Maiusc sin.)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
+-    {"msg_ope_it.pak", 88696, 23, 0x47305CB8u, {"posizione (non lasci).", "posizione (tasto Q).", "posizione (LT / L2)."}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
+-    {"msg_ope_it.pak", 88760, 15, 0x2FAA6E3Cu, {"(non lasci)...", "(tasto Q)...", "(LT / L2)..."}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
+-    {"msg_ope_it.pak", 88994, 13, 0xFF33E338u, {"(non lasci).", "(Maiusc).", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
+-    {"msg_ope_it.pak", 124029, 37, 0xF6368F70u, {"Tienilo su una vite, gira la rotella.", "Spazio su una vite e gira con Z o X.", "Tienilo su una vite, gira la rotella."}}, // MSG_OPE306_START_OPE line 6
+-    {"msg_ope_it.pak", 126801, 42, 0x65789773u, {"Afferra uno spinotto, aggiungi il destro", "Tieni Spazio su uno spinotto e premi F.", "Afferra uno spinotto, aggiungi il destro"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
+-    {"msg_ope_it.pak", 126844, 37, 0x72AE2977u, {"e tira il mouse indietro.", nullptr, "e tira il mouse indietro."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
+-    {"msg_ope_it.pak", 126930, 37, 0x29E77C43u, {"Poi inseriscilo altrove: tasto destro", "Poi su un'altra presa premi R.", "Poi inseriscilo altrove: tasto destro"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
+-    {"msg_ope_it.pak", 126968, 16, 0x204EB089u, {"e mouse avanti.", nullptr, "e mouse avanti."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
+-    {"msg_ope_it.pak", 247673, 34, 0x64B7E7BAu, {"Dovr\362 ruotarli tenendo il clic e", "Dovr\362 ruotarli tenendo Spazio e", "Dovr\362 ruotarli tenendo il clic e"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 2
+-    {"msg_ope_it.pak", 247708, 20, 0x834652C1u, {"girando la rotella.", "premendo Z o X.", "girando la rotella."}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
+-    {"explanation_it.bm2", 419, 21, 0x6986BD92u, {"col tasto centrale.", "con i tasti Q o E.", "con LT o RT (L2/R2)."}}, // LABEL01 line 3
+-};
+-
+-uint32_t Fnv1a(const uint8_t* data, size_t size) {
+-    uint32_t value = 0x811C9DC5u;
+-    for (size_t i = 0; i < size; ++i) {
+-        value = (value ^ data[i]) * 0x01000193u;
+-    }
+-    return value;
+-}
+-
+-// Whether each line of the table matches the disc, checked once per file from the disc's own bytes.
+-bool LineMatchesDisc(const std::filesystem::path& hostPath, const Rewrite& rewrite) {
+-    static std::mutex s_mutex;
+-    static std::map<const Rewrite*, bool> s_checked;
+-    std::lock_guard lock(s_mutex);
+-    if (const auto it = s_checked.find(&rewrite); it != s_checked.end()) {
+-        return it->second;
+-    }
+-    std::vector<uint8_t> line(rewrite.length);
+-    std::ifstream file(hostPath, std::ios::binary);
+-    file.seekg(static_cast<std::streamoff>(rewrite.offset));
+-    file.read(reinterpret_cast<char*>(line.data()), static_cast<std::streamsize>(line.size()));
+-    const bool matches = file.good() && Fnv1a(line.data(), line.size()) == rewrite.hash;
+-    if (!matches) {
+-        RT_LOG(RT_TAG_MOD) << "[control texts] " << rewrite.file << " at " << rewrite.offset
+-                           << " is not the expected line; it is left as it is" << std::endl;
+-    }
+-    s_checked.emplace(&rewrite, matches);
+-    return matches;
+-}
+-
+-} // namespace
+-
+-void Apply(const std::filesystem::path& hostPath, uint64_t fileOffset, std::vector<uint8_t>& block) {
+-    const bool traumaCenter = GuestRegion::ForeignGameAddress("RKDEEB", 1u) != 0 ||
+-                              GuestRegion::ForeignGameAddress("RKDP01", 1u) != 0;
+-    if (!traumaCenter || block.empty()) {
+-        return;
+-    }
+-    // The first player has a real Wii Remote: the game's lines already name its buttons.
+-    constexpr size_t kFirstPlayer = 0;
+-    if (Wiimote::Slot(kFirstPlayer).attached) {
+-        return;
+-    }
+-    const std::string name = hostPath.filename().string();
+-    const size_t mode = static_cast<size_t>(Bluetooth::CurrentControlMode());
+-    const uint64_t blockEnd = fileOffset + block.size();
+-    for (const Rewrite& rewrite : kRewrites) {
+-        const char* newLine = rewrite.lines[mode];
+-        if (newLine == nullptr || name != rewrite.file) {
+-            continue;
+-        }
+-        const uint64_t lineEnd = rewrite.offset + rewrite.length;
+-        if (lineEnd <= fileOffset || rewrite.offset >= blockEnd || !LineMatchesDisc(hostPath, rewrite)) {
+-            continue;
+-        }
+-        // The new line, padded with spaces to the old one's length.
+-        std::string text(newLine);
+-        text.resize(rewrite.length, ' ');
+-        // Only the part of the line inside this block.
+-        const uint64_t from = std::max(rewrite.offset, fileOffset);
+-        const uint64_t to = std::min(lineEnd, blockEnd);
+-        std::memcpy(block.data() + (from - fileOffset), text.data() + (from - rewrite.offset), to - from);
+-    }
+-}
+-
+-} // namespace TraumaCenterControlTexts
++// Trauma Center: Second Opinion: the tutorial lines that name the Wii Remote's buttons, rewritten for
++// the control mode the player chose (F10, Controller settings, Controls).
++//
++// A handful of lines in the operation dialogue and on the episode menu tell the player which button
++// to press: "(A and B Buttons)" to grip with the forceps, "(Z Button)" and "(B Button)" for the
++// Healing Touch, and so on. Others tell the player to move the Wii Remote: push the defibrillator's
++// paddles toward the screen, turn the screws and the bone fragments, pull out the bomb's plugs. When
++// the game reads those files from the disc, each such line is replaced, in the block just read, by
++// one that names the mouse, the keyboard or the controller.
++//
++// Both discs: the USA one (RKDEEB, English) and the European one (RKDP01), which has the same files
++// once per language (msg_ope_en.pak, _fr, _ge, _it, _sp, and the same for explanation_xx.bm2). Its
++// lines are in Windows-1252, the encoding of its text and its font.
++//
++// A new line is never longer than the one it replaces; a shorter one is padded with spaces. So every
++// file keeps its size and layout, and nothing else in it moves. The table below gives, for each
++// line, its file, where it starts, its length and a hash of it (made by tools/control_texts.py from
++// the disc): before a line is touched, the disc's own bytes there are checked against that hash, so a
++// different version of the game is simply left alone. The game's own text is not in this file.
++//
++// The files are read when the game starts, so a new control mode shows in the texts after a restart.
++// A real Wii Remote on the first player's channel at that moment (paired in F10, Controller settings,
++// Wii Remote setup) is played the way the game describes, so then every line stays the game's own.
++//
++// Los textos de los tutoriales que nombran botones del Wii Remote o piden moverlo se cambian, al
++// leerlos del disco, por unos que nombran el mouse, el teclado o el control, según el modo elegido en
++// F10, en el disco de EE. UU. y en los cinco idiomas del europeo. Con un Wii Remote real conectado se
++// quedan los textos originales.
++
++#include "hle/game_mods/trauma_center_control_texts.h"
++
++#include "bluetooth/emulated_remote_host.h"
++#include "guest_abi/guest_region.h"
++#include "new_blood_mods.h"
++#include "runtime_log.h"
++#include "trauma_center_disc.h"
++#include "wiimote_host.h"
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <string>
++
++namespace TraumaCenterControlTexts {
++namespace {
++
++struct Rewrite {
++    const char* file;      // the file's name on the disc
++    uint64_t offset;       // where the line starts in that file
++    uint32_t length;       // the line's length, without its ending zero
++    uint32_t hash;         // FNV-1a of the line as the disc has it
++    // The new line for mouse only, mouse and keyboard, mouse and controller (ControlMode's order);
++    // nullptr keeps the disc's line.
++    std::array<const char*, 3> lines;
++};
++
++constexpr Rewrite kRewrites[] = {
++    // Generated by tools/control_texts.py. The USA disc (RKDEEB):
++    {"msg_ope.pak", 45759, 41, 0x97634E2Fu, {"Grip the glass fragments by holding down", "Grip the glass fragments by holding down", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
++    {"msg_ope.pak", 45801, 31, 0x48A3629Eu, {"the left button for a moment.", "Space, or the left button.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
++    {"msg_ope.pak", 54626, 43, 0x2215F6AFu, {"You can activate the ultrasound with the", "You can activate the ultrasound with", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
++    {"msg_ope.pak", 54670, 13, 0x2B3FA558u, {"right button.", "Left Shift.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
++    {"msg_ope.pak", 67151, 34, 0x7B5D3A7Bu, {"click to activate it.", "click to activate it.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
++    {"msg_ope.pak", 76791, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_START_OPE line 5
++    {"msg_ope.pak", 76834, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_START_OPE line 6
++    {"msg_ope.pak", 76965, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
++    {"msg_ope.pak", 77008, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
++    {"msg_ope.pak", 77600, 41, 0x90A8BDA3u, {"and hold the right mouse button down.", "Left Shift and Q at the same time.", "the B Button and LT (L2) together."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
++    {"msg_ope.pak", 77671, 44, 0xD95401EBu, {"You apply the shock with the right button", "You apply the shock with Left Shift and Q", "You apply the shock with B and LT (L2)"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
++    {"msg_ope.pak", 86561, 32, 0x8939946Au, {"Let's see... I think I held down", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
++    {"msg_ope.pak", 86594, 25, 0x3107DFCFu, {"the right button...", "index finger...(Q key)", "index finger...(LT / L2)"}}, // MSG_OPE203_START_OPE line 5
++    {"msg_ope.pak", 86711, 36, 0x8E6CCDAFu, {"Kept it held down... (right button)", "Tense my other hand... (Left Shift)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
++    {"msg_ope.pak", 86836, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
++    {"msg_ope.pak", 86891, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
++    {"msg_ope.pak", 87134, 10, 0x441CBD00u, {"(hold it)", "(L. Shift)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
++    {"msg_ope.pak", 122002, 41, 0xC7B7DE44u, {"Hold left click on a screw, then turn the", "Scalpel on a screw: hold Space, and turn", "Hold left click on a screw, then turn the"}}, // MSG_OPE306_START_OPE line 6
++    {"msg_ope.pak", 122044, 11, 0x605515ADu, {"mouse wheel", "with Z/X.", "mouse wheel"}}, // MSG_OPE306_START_OPE line 7
++    {"msg_ope.pak", 124703, 35, 0xB7DAE94Fu, {"Hold left click on a plug, then the", "Hold Space on a plug and press F.", "Hold left click on a plug, then the"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
++    {"msg_ope.pak", 124739, 27, 0xC8CE5DEDu, {"right too, pull mouse back.", nullptr, "right too, pull mouse back."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
++    {"msg_ope.pak", 124815, 42, 0x8C542E89u, {"...then over another socket, hold both", "...then hold it over a socket and press R.", "...then over another socket, hold both"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
++    {"msg_ope.pak", 124858, 27, 0xEFA4FEB3u, {"buttons and push the mouse.", "It isn't complicated.", "buttons and push the mouse."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
++    {"msg_ope.pak", 243198, 30, 0x40883D7Bu, {"(hold click, turn mouse wheel)", "(hold Space, turn with Z/X)", "(hold click, turn mouse wheel)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
++    {"explanation_eng.bm2", 378, 35, 0x4B053E4Fu, {"Middle or side mouse button changes", nullptr, nullptr}}, // LABEL01 line 2
++    {"explanation_eng.bm2", 414, 29, 0x13EEDF86u, {"the difficulty mode.", "mode with the Q or E keys.", "mode with LT or RT (L2/R2)."}}, // LABEL01 line 3
++    // The European disc (RKDP01), in Windows-1252:
++    {"msg_ope_en.pak", 45759, 41, 0x97634E2Fu, {"Grip the glass fragments by holding down", "Grip the glass fragments by holding down", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
++    {"msg_ope_en.pak", 45801, 31, 0x48A3629Eu, {"the left button for a moment.", "Space, or the left button.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
++    {"msg_ope_en.pak", 54626, 43, 0x2215F6AFu, {"You can activate the ultrasound with a", "You can activate the ultrasound with a", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
++    {"msg_ope_en.pak", 54670, 13, 0xB1D105E5u, {"click.", "click.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
++    {"msg_ope_en.pak", 67151, 34, 0x7B5D3A7Bu, {"click to activate it.", "click to activate it.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
++    {"msg_ope_en.pak", 76791, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_START_OPE line 5
++    {"msg_ope_en.pak", 76834, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_START_OPE line 6
++    {"msg_ope_en.pak", 76965, 42, 0x4FD78F3Bu, {"Hold both mouse buttons and push the mouse", "First, press R to move the paddles toward", "Hold both mouse buttons and push the mouse"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
++    {"msg_ope_en.pak", 77008, 28, 0xBC694447u, {"away from you, to his chest.", "the patient, onto his chest.", "away from you, to his chest."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
++    {"msg_ope_en.pak", 77600, 41, 0x90A8BDA3u, {"and hold the right mouse button down.", "Left Shift and Q at the same time.", "the B Button and LT (L2) together."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
++    {"msg_ope_en.pak", 77671, 44, 0xD95401EBu, {"You apply the shock with the right button", "You apply the shock with Left Shift and Q", "You apply the shock with B and LT (L2)"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
++    {"msg_ope_en.pak", 86561, 32, 0x8939946Au, {"Let's see... I think I held down", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
++    {"msg_ope_en.pak", 86594, 25, 0x3107DFCFu, {"the right button...", "index finger...(Q key)", "index finger...(LT / L2)"}}, // MSG_OPE203_START_OPE line 5
++    {"msg_ope_en.pak", 86711, 36, 0x8E6CCDAFu, {"Kept it held down... (right button)", "Tense my other hand... (Left Shift)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
++    {"msg_ope_en.pak", 86836, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
++    {"msg_ope_en.pak", 86891, 10, 0xC389EC58u, {"(hold it)", "(Q key)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
++    {"msg_ope_en.pak", 87134, 10, 0x441CBD00u, {"(hold it)", "(L. Shift)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
++    {"msg_ope_en.pak", 121938, 41, 0xC7B7DE44u, {"Hold left click on a screw, then turn the", "Scalpel on a screw: hold Space, and turn", "Hold left click on a screw, then turn the"}}, // MSG_OPE306_START_OPE line 6
++    {"msg_ope_en.pak", 121980, 11, 0x605515ADu, {"mouse wheel", "with Z/X.", "mouse wheel"}}, // MSG_OPE306_START_OPE line 7
++    {"msg_ope_en.pak", 124639, 35, 0xB7DAE94Fu, {"Hold left click on a plug, then the", "Hold Space on a plug and press F.", "Hold left click on a plug, then the"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
++    {"msg_ope_en.pak", 124675, 27, 0xC8CE5DEDu, {"right too, pull mouse back.", nullptr, "right too, pull mouse back."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
++    {"msg_ope_en.pak", 124751, 42, 0x8C542E89u, {"...then over another socket, hold both", "...then hold it over a socket and press R.", "...then over another socket, hold both"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
++    {"msg_ope_en.pak", 124794, 27, 0xEFA4FEB3u, {"buttons and push the mouse.", "It isn't complicated.", "buttons and push the mouse."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
++    {"msg_ope_en.pak", 243077, 30, 0x40883D7Bu, {"(hold click, turn mouse wheel)", "(hold Space, turn with Z/X)", "(hold click, turn mouse wheel)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
++    {"explanation_en.bm2", 378, 35, 0x4B053E4Fu, {"Middle or side mouse button changes", nullptr, nullptr}}, // LABEL01 line 2
++    {"explanation_en.bm2", 414, 29, 0x13EEDF86u, {"the difficulty mode.", "mode with the Q or E keys.", "mode with LT or RT (L2/R2)."}}, // LABEL01 line 3
++    {"msg_ope_sp.pak", 46440, 38, 0x413CE89Au, {"Coja los trozos manteniendo pulsado", "Coja los trozos manteniendo pulsado", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
++    {"msg_ope_sp.pak", 46479, 34, 0x7A36C389u, {"el bot\363n izquierdo del rat\363n.", "Espacio o el bot\363n izquierdo.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
++    {"msg_ope_sp.pak", 55599, 37, 0x01843935u, {"Puede activar el ultrasonido haciendo", "Puede activar el ultrasonido haciendo", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
++    {"msg_ope_sp.pak", 55637, 11, 0xB38EDB1Fu, {"un clic.", "un clic.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
++    {"msg_ope_sp.pak", 68460, 39, 0xDCE45E2Du, {"haga clic para activar la lente.", "haga clic para activar la lente.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
++    {"msg_ope_sp.pak", 78059, 39, 0xD1C01F1Eu, {"Mant\351n los dos botones del rat\363n y", "Primero, pulsa R para mover las placas", "Mant\351n los dos botones del rat\363n y"}}, // MSG_OPE108_START_OPE line 3
++    {"msg_ope_sp.pak", 78099, 40, 0xFFB4F2AEu, {"emp\372jalo lejos de ti, hasta el pecho.", "hacia el pecho del paciente.", "emp\372jalo lejos de ti, hasta el pecho."}}, // MSG_OPE108_START_OPE line 4
++    {"msg_ope_sp.pak", 78233, 39, 0xD1C01F1Eu, {"Mant\351n los dos botones del rat\363n y", "Primero, pulsa R para mover las placas", "Mant\351n los dos botones del rat\363n y"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 1
++    {"msg_ope_sp.pak", 78273, 40, 0xFFB4F2AEu, {"emp\372jalo lejos de ti, hasta el pecho.", "hacia el pecho del paciente.", "emp\372jalo lejos de ti, hasta el pecho."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
++    {"msg_ope_sp.pak", 78900, 33, 0x82F8A792u, {"mant\351n pulsado el bot\363n derecho.", "pulsa a la vez May\372s izq. y Q.", "pulsa a la vez B y LT (L2)."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 16
++    {"msg_ope_sp.pak", 78953, 38, 0x58855E06u, {"La descarga se aplica con el bot\363n", "La descarga se aplica pulsando May\372s", "La descarga se aplica pulsando B y LT"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 18
++    {"msg_ope_sp.pak", 78992, 42, 0xECFBA38Bu, {"derecho cuando las placas est\341n colocadas.", "izq. y Q con las placas colocadas.", "(L2) cuando las placas est\341n colocadas."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
++    {"msg_ope_sp.pak", 87974, 32, 0x07413E22u, {"Eso es... Creo que mantuve el", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
++    {"msg_ope_sp.pak", 88007, 19, 0xC2D9A6F0u, {"bot\363n derecho...", "\355ndice... (tecla Q)", "\355ndice... (LT / L2)"}}, // MSG_OPE203_START_OPE line 5
++    {"msg_ope_sp.pak", 88112, 28, 0x7EC306EDu, {"Sin soltarlo (bot\363n derecho)", "de la otra mano (May\372s izq.)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
++    {"msg_ope_sp.pak", 88235, 9, 0x032AE19Eu, {"(mant\351n)", "(tecla Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
++    {"msg_ope_sp.pak", 88278, 9, 0x032AE19Eu, {"(mant\351n)", "(tecla Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
++    {"msg_ope_sp.pak", 88496, 9, 0x83169066u, {"(mant\351n)", "(May\372s)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 3
++    {"msg_ope_sp.pak", 123130, 37, 0xEE8F22C8u, {"Mant\351n clic izq. en un tornillo, gira", "Mant\351n clic izq. en un tornillo, gira", "Mant\351n clic izq. en un tornillo, gira"}}, // MSG_OPE306_START_OPE line 6
++    {"msg_ope_sp.pak", 123168, 22, 0xEE36ECA0u, {"la rueda del rat\363n.", "Espacio, gira con Z/X.", "la rueda del rat\363n."}}, // MSG_OPE306_START_OPE line 7
++    {"msg_ope_sp.pak", 125767, 28, 0x61EEC436u, {"Clic izq. sostenido en una,", "Con Espacio en una clavija,", "Clic izq. sostenido en una,"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
++    {"msg_ope_sp.pak", 125796, 27, 0x444C5461u, {"y el derecho; rat\363n atr\341s.", "pulsa F para sacarla.", "y el derecho; rat\363n atr\341s."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
++    {"msg_ope_sp.pak", 125872, 43, 0x7A22766Eu, {"Luego, sobre otro orificio, mant\351n los dos", "Ahora ponla sobre otro orificio y pulsa R.", "Luego, sobre otro orificio, mant\351n los dos"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
++    {"msg_ope_sp.pak", 125916, 27, 0xE5C06F8Cu, {"botones y empuja el rat\363n.", nullptr, "botones y empuja el rat\363n."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
++    {"msg_ope_sp.pak", 245374, 44, 0x11CBF596u, {"que girarlos (sin soltar, rueda del rat\363n).", "que girarlos: sin soltar Espacio, Z o X.", "que girarlos (sin soltar, rueda del rat\363n)."}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
++    {"explanation_sp.bm2", 387, 34, 0x245E66B2u, {"Bot\363n central o lateral del rat\363n:", nullptr, nullptr}}, // LABEL01 line 2
++    {"explanation_sp.bm2", 422, 33, 0x0B0579E8u, {"cambia el nivel de dificultad.", "dificultad con las teclas Q o E.", "dificultad con LT o RT (L2/R2)."}}, // LABEL01 line 3
++    {"msg_ope_fr.pak", 48028, 42, 0xCE7C6EA0u, {"Attrapez les morceaux de verre en gardant", "Attrapez les morceaux de verre en gardant", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
++    {"msg_ope_fr.pak", 48071, 42, 0x8C53BA86u, {"le bouton gauche enfonc\351, puis", "Espace ou le bouton gauche enfonc\351, puis", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
++    {"msg_ope_fr.pak", 57618, 38, 0xBDC6B8D5u, {"vous suffit de cliquer.", "vous suffit de cliquer.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
++    {"msg_ope_fr.pak", 71334, 43, 0x520881E3u, {"S\351lectionnez la zone \340 grossir puis cliquez", "S\351lectionnez la zone \340 grossir puis cliquez", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 0
++    {"msg_ope_fr.pak", 71378, 38, 0x2BD285FCu, {"pour activer la loupe.", "pour activer la loupe.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
++    {"msg_ope_fr.pak", 81490, 45, 0x381735EEu, {"Gardez les deux boutons enfonc\351s et poussez", "Appuyez sur R pour placer les palettes", "Gardez les deux boutons enfonc\351s et poussez"}}, // MSG_OPE108_START_OPE line 5
++    {"msg_ope_fr.pak", 81536, 27, 0xFE0B86A0u, {"la souris vers l'avant.", nullptr, "la souris vers l'avant."}}, // MSG_OPE108_START_OPE line 6
++    {"msg_ope_fr.pak", 81680, 45, 0x381735EEu, {"Gardez les deux boutons enfonc\351s et poussez", "Appuyez sur R pour placer les palettes", "Gardez les deux boutons enfonc\351s et poussez"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
++    {"msg_ope_fr.pak", 81726, 27, 0xFE0B86A0u, {"la souris vers l'avant.", nullptr, "la souris vers l'avant."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
++    {"msg_ope_fr.pak", 82320, 37, 0xAFCB0B89u, {"patient, gardez le bouton droit de la", "patient, appuyez simultan\351ment sur", nullptr}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
++    {"msg_ope_fr.pak", 82363, 39, 0x0C8AFA5Du, {"souris enfonc\351. C'est compris?", "Maj gauche et Q. C'est compris?", "bouton B et LT (L2). C'est compris?"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 18
++    {"msg_ope_fr.pak", 82408, 42, 0xF0EF7A7Fu, {"Gardez le bouton droit quand les palettes", "Pressez Maj gauche et Q quand les palettes", "Pressez B et LT (L2) quand les palettes"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
++    {"msg_ope_fr.pak", 91953, 38, 0xAA9542F6u, {"Voyons voir... Je crois que j'ai tenu", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
++    {"msg_ope_fr.pak", 91992, 32, 0xB6C91D03u, {"le bouton droit enfonc\351...", "servi de mon index (touche Q)...", "servi de mon index (LT / L2)..."}}, // MSG_OPE203_START_OPE line 5
++    {"msg_ope_fr.pak", 92106, 32, 0x7205EBBBu, {"sans le rel\342cher (bouton droit)", "l'autre main (Maj gauche) aussi", nullptr}}, // MSG_OPE203_KEEP_Z line 1
++    {"msg_ope_fr.pak", 92228, 10, 0x3C23E049u, {"(tenez-le)", "(touche Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
++    {"msg_ope_fr.pak", 92281, 10, 0x3C23E049u, {"(tenez-le)", "(touche Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
++    {"msg_ope_fr.pak", 92501, 10, 0x40C3CD41u, {"(tenez-le)", "(Maj g.)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
++    {"msg_ope_fr.pak", 129119, 34, 0xCA36CB64u, {"Scalpel sur une vis, garde le clic", "Scalpel sur une vis, garde Espace", "Scalpel sur une vis, garde le clic"}}, // MSG_OPE306_START_OPE line 6
++    {"msg_ope_fr.pak", 129154, 28, 0xB3B0D09Cu, {"et tourne la molette.", "et tourne avec Z ou X.", "et tourne la molette."}}, // MSG_OPE306_START_OPE line 7
++    {"msg_ope_fr.pak", 131891, 39, 0xAFF1D597u, {"Attrape une fiche, puis clic droit et", "Espace sur une fiche, puis appuie sur", "Attrape une fiche, puis clic droit et"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
++    {"msg_ope_fr.pak", 131931, 16, 0x773197BDu, {"tire la souris.", "F, et elle sort.", "tire la souris."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
++    {"msg_ope_fr.pak", 132030, 36, 0xE29B89FAu, {"emplacement: clic droit et pousse.", "emplacement et appuie sur R.", "emplacement: clic droit et pousse."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
++    {"msg_ope_fr.pak", 256275, 38, 0xA952E2D5u, {"(garder le clic, tourner la molette)", "(garder Espace, tourner avec Z ou X)", "(garder le clic, tourner la molette)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
++    {"explanation_fr.bm2", 385, 35, 0x50721167u, {"Les boutons du milieu ou lat\351raux", "Les touches Q ou E permettent aussi", "LT ou RT (L2/R2) permettent aussi"}}, // LABEL01 line 2
++    {"explanation_fr.bm2", 421, 40, 0x499B0874u, {"de la souris changent la difficult\351.", nullptr, nullptr}}, // LABEL01 line 3
++    {"msg_ope_ge.pak", 47263, 27, 0x5EB79B47u, {"Halten Sie die linke Taste,", "Halten Sie die Leertaste,", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
++    {"msg_ope_ge.pak", 56444, 30, 0x16CF06E9u, {"indem Sie klicken.", "indem Sie klicken.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
++    {"msg_ope_ge.pak", 69404, 30, 0xB0BF114Bu, {"Klicken Sie, um in", "Klicken Sie, um in", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 2
++    {"msg_ope_ge.pak", 79150, 27, 0xE01381EAu, {"Halten Sie beide Maustasten", "Mit R legen Sie die Paddles", "Halten Sie beide Maustasten"}}, // MSG_OPE108_START_OPE line 6
++    {"msg_ope_ge.pak", 79178, 31, 0x283E3EC5u, {"und schieben Sie die Maus vor.", "auf die Brust des Patienten.", "und schieben Sie die Maus vor."}}, // MSG_OPE108_START_OPE line 7
++    {"msg_ope_ge.pak", 79327, 27, 0xE01381EAu, {"Halten Sie beide Maustasten", "Mit R legen Sie die Paddles", "Halten Sie beide Maustasten"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
++    {"msg_ope_ge.pak", 79355, 31, 0x283E3EC5u, {"und schieben Sie die Maus vor.", "auf die Brust des Patienten.", "und schieben Sie die Maus vor."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
++    {"msg_ope_ge.pak", 79908, 32, 0xB11DA3E8u, {"Halten Sie die rechte Taste,", "Dr\374cken Sie gleichzeitig Q und", "Dr\374cken Sie gleichzeitig B und"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 16
++    {"msg_ope_ge.pak", 79941, 31, 0x0ADE39AFu, {"um Strom zu geben!", "Shift links, um Strom zu geben!", "LT (L2), um Strom zu geben!"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
++    {"msg_ope_ge.pak", 80005, 34, 0x9FFF540Au, {"Halten Sie die rechte Taste,", "Dr\374cken Sie Shift links und Q,", "Dr\374cken Sie B und LT (L2),"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
++    {"msg_ope_ge.pak", 89259, 36, 0x697C7912u, {"Also... ich hielt wohl die", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
++    {"msg_ope_ge.pak", 89296, 33, 0x17D63DE7u, {"rechte Taste gedr\374ckt...", "Zeigefinger gekr\374mmt... (Taste Q)", "Zeigefinger gekr\374mmt... (LT / L2)"}}, // MSG_OPE203_START_OPE line 5
++    {"msg_ope_ge.pak", 89410, 29, 0x1282894Du, {"Weiter gehalten... (rechts)", "Zeigefinger auch... (Shift)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
++    {"msg_ope_ge.pak", 89524, 9, 0x395EEEE5u, {"(halten)", "(Taste Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
++    {"msg_ope_ge.pak", 89574, 9, 0x395EEEE5u, {"(halten)", "(Taste Q)", "(LT / L2)"}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
++    {"msg_ope_ge.pak", 89795, 9, 0x764ACD7Du, {"(halten)", "(Shift)", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 3
++    {"msg_ope_ge.pak", 125762, 41, 0xEE0952A7u, {"Skalpell auf eine Schraube, Klick halten", "Skalpell auf eine Schraube, Leertaste", "Skalpell auf eine Schraube, Klick halten"}}, // MSG_OPE306_START_OPE line 6
++    {"msg_ope_ge.pak", 125804, 35, 0xDD577E93u, {"und das Mausrad drehen.", "halten und mit Z oder X drehen.", "und das Mausrad drehen."}}, // MSG_OPE306_START_OPE line 7
++    {"msg_ope_ge.pak", 128542, 33, 0x313E72CBu, {"Stift greifen, rechte Taste dazu", "Leertaste auf einem Stift halten", "Stift greifen, rechte Taste dazu"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
++    {"msg_ope_ge.pak", 128576, 31, 0x86CFEF6Du, {"und die Maus zur\374ckziehen.", "und F dr\374cken.", "und die Maus zur\374ckziehen."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
++    {"msg_ope_ge.pak", 128693, 34, 0x1054BA28u, {"eine andere: Rechtsklick, Maus vor", "eine andere und dr\374cken R.", "eine andere: Rechtsklick, Maus vor"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
++    {"msg_ope_ge.pak", 251046, 32, 0xDD1A1451u, {"(Klick halten, Mausrad drehen)", "(Leertaste halten, Z oder X)", "(Klick halten, Mausrad drehen)"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
++    {"explanation_ge.bm2", 455, 36, 0xB3D11547u, {"mit der Mitteltaste der Maus \344ndern.", "mit den Tasten Q und E \344ndern.", "mit LT und RT (L2/R2) \344ndern."}}, // LABEL01 line 4
++    {"msg_ope_it.pak", 46782, 33, 0x279E1075u, {"Afferrali tenendo premuto il", "Afferrali tenendo premuto", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 0
++    {"msg_ope_it.pak", 46816, 34, 0xD55ED7FDu, {"tasto sinistro del mouse.", "Spazio o il tasto sinistro.", nullptr}}, // MSG_OPE101_SELECT_FORCEPS line 1
++    {"msg_ope_it.pak", 55920, 34, 0xD8925D1Eu, {"Puoi usare gli ultrasuoni con un", "Puoi usare gli ultrasuoni con un", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 0
++    {"msg_ope_it.pak", 55955, 14, 0x0CFA512Du, {"clic.", "clic.", nullptr}}, // MSG_OPE102_SELECT_ULTRASOUND line 1
++    {"msg_ope_it.pak", 68860, 36, 0x92BB0096u, {"e faccia clic per attivarlo.", "e faccia clic per attivarlo.", nullptr}}, // MSG_OPE105_SELECT_MAGNIFICATION line 1
++    {"msg_ope_it.pak", 78578, 35, 0x11F518D9u, {"Tenga premuti i due tasti e sposti", "Innanzi tutto, prema R per mettere", "Tenga premuti i due tasti e sposti"}}, // MSG_OPE108_START_OPE line 5
++    {"msg_ope_it.pak", 78614, 23, 0x3D56EBF2u, {"il mouse in avanti.", "le piastre sul petto.", "il mouse in avanti."}}, // MSG_OPE108_START_OPE line 6
++    {"msg_ope_it.pak", 78746, 35, 0x11F518D9u, {"Tenga premuti i due tasti e sposti", "Innanzi tutto, prema R per mettere", "Tenga premuti i due tasti e sposti"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 2
++    {"msg_ope_it.pak", 78782, 23, 0x3D56EBF2u, {"il mouse in avanti.", "le piastre sul petto.", "il mouse in avanti."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 3
++    {"msg_ope_it.pak", 79337, 35, 0x223A3A22u, {"poi tenga premuto il tasto destro.", "poi prema insieme Maiusc sin. e Q.", "poi prema insieme B e LT (L2)."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 17
++    {"msg_ope_it.pak", 79394, 44, 0xCFC8CC91u, {"La defibrillazione avviene tenendo premuto", "La defibrillazione avviene premendo", "La defibrillazione avviene premendo"}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 19
++    {"msg_ope_it.pak", 79439, 39, 0x914843DEu, {"il tasto destro con le piastre a posto.", "Maiusc sin. e Q, piastre in posizione.", "B e LT (L2), piastre in posizione."}}, // MSG_OPE108_STEP_1ST_DEFIBRILLAT line 20
++    {"msg_ope_it.pak", 88429, 33, 0xF65A0FBFu, {"Vediamo... Credo di aver tenuto", nullptr, nullptr}}, // MSG_OPE203_START_OPE line 4
++    {"msg_ope_it.pak", 88463, 27, 0xB2B3A6AEu, {"premuto il tasto destro...", "dito indice (tasto Q)...", "dito indice (LT / L2)..."}}, // MSG_OPE203_START_OPE line 5
++    {"msg_ope_it.pak", 88568, 43, 0xE9CC9A79u, {"L'ho tenuto premuto... (tasto destro)", "Ho usato anche l'altro indice (Maiusc sin.)", nullptr}}, // MSG_OPE203_KEEP_Z line 1
++    {"msg_ope_it.pak", 88696, 23, 0x47305CB8u, {"posizione (non lasci).", "posizione (tasto Q).", "posizione (LT / L2)."}}, // MSG_OPE203_CAUTION_Z_RELEASE line 1
++    {"msg_ope_it.pak", 88760, 15, 0x2FAA6E3Cu, {"(non lasci)...", "(tasto Q)...", "(LT / L2)..."}}, // MSG_OPE203_CAUTION_Z_RELEASE line 3
++    {"msg_ope_it.pak", 88994, 13, 0xFF33E338u, {"(non lasci).", "(Maiusc).", nullptr}}, // MSG_OPE203_CAUTION_B_RELEASE line 2
++    {"msg_ope_it.pak", 124029, 37, 0xF6368F70u, {"Tienilo su una vite, gira la rotella.", "Spazio su una vite e gira con Z o X.", "Tienilo su una vite, gira la rotella."}}, // MSG_OPE306_START_OPE line 6
++    {"msg_ope_it.pak", 126801, 42, 0x65789773u, {"Afferra uno spinotto, aggiungi il destro", "Tieni Spazio su uno spinotto e premi F.", "Afferra uno spinotto, aggiungi il destro"}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 0
++    {"msg_ope_it.pak", 126844, 37, 0x72AE2977u, {"e tira il mouse indietro.", nullptr, "e tira il mouse indietro."}}, // MSG_OPE306_STAGE2_PLUG_GRIP line 1
++    {"msg_ope_it.pak", 126930, 37, 0x29E77C43u, {"Poi inseriscilo altrove: tasto destro", "Poi su un'altra presa premi R.", "Poi inseriscilo altrove: tasto destro"}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 0
++    {"msg_ope_it.pak", 126968, 16, 0x204EB089u, {"e mouse avanti.", nullptr, "e mouse avanti."}}, // MSG_OPE306_STAGE2_PLUG_UNPLUG line 1
++    {"msg_ope_it.pak", 247673, 34, 0x64B7E7BAu, {"Dovr\362 ruotarli tenendo il clic e", "Dovr\362 ruotarli tenendo Spazio e", "Dovr\362 ruotarli tenendo il clic e"}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 2
++    {"msg_ope_it.pak", 247708, 20, 0x834652C1u, {"girando la rotella.", "premendo Z o X.", "girando la rotella."}}, // MSG_OPEs01_STEP_BONE_FORCEPS_EN line 3
++    {"explanation_it.bm2", 419, 21, 0x6986BD92u, {"col tasto centrale.", "con i tasti Q o E.", "con LT o RT (L2/R2)."}}, // LABEL01 line 3
++};
++
++uint32_t Fnv1a(const uint8_t* data, size_t size) {
++    uint32_t value = 0x811C9DC5u;
++    for (size_t i = 0; i < size; ++i) {
++        value = (value ^ data[i]) * 0x01000193u;
++    }
++    return value;
++}
++
++// Whether each line of the table matches the disc, checked once per file from the disc's own bytes.
++bool LineMatchesDisc(const std::filesystem::path& hostPath, const Rewrite& rewrite) {
++    static std::mutex s_mutex;
++    static std::map<const Rewrite*, bool> s_checked;
++    std::lock_guard lock(s_mutex);
++    if (const auto it = s_checked.find(&rewrite); it != s_checked.end()) {
++        return it->second;
++    }
++    std::vector<uint8_t> line(rewrite.length);
++    std::ifstream file(hostPath, std::ios::binary);
++    file.seekg(static_cast<std::streamoff>(rewrite.offset));
++    file.read(reinterpret_cast<char*>(line.data()), static_cast<std::streamsize>(line.size()));
++    const bool matches = file.good() && Fnv1a(line.data(), line.size()) == rewrite.hash;
++    if (!matches) {
++        RT_LOG(RT_TAG_MOD) << "[control texts] " << rewrite.file << " at " << rewrite.offset
++                           << " is not the expected line; it is left as it is" << std::endl;
++    }
++    s_checked.emplace(&rewrite, matches);
++    return matches;
++}
++
++} // namespace
++
++void Apply(const std::filesystem::path& hostPath, uint64_t fileOffset, std::vector<uint8_t>& block) {
++    if (TraumaCenterDisc::NewBlood()) {
++        NewBloodControlTexts::RewriteRead(hostPath.filename().string(), fileOffset, block);
++        return;
++    }
++    const bool traumaCenter = GuestRegion::ForeignGameAddress("RKDEEB", 1u) != 0 ||
++                              GuestRegion::ForeignGameAddress("RKDP01", 1u) != 0;
++    if (!traumaCenter || block.empty()) {
++        return;
++    }
++    // The first player has a real Wii Remote: the game's lines already name its buttons.
++    constexpr size_t kFirstPlayer = 0;
++    if (Wiimote::Slot(kFirstPlayer).attached) {
++        return;
++    }
++    const std::string name = hostPath.filename().string();
++    const size_t mode = static_cast<size_t>(Bluetooth::CurrentControlMode());
++    const uint64_t blockEnd = fileOffset + block.size();
++    for (const Rewrite& rewrite : kRewrites) {
++        const char* newLine = rewrite.lines[mode];
++        if (newLine == nullptr || name != rewrite.file) {
++            continue;
++        }
++        const uint64_t lineEnd = rewrite.offset + rewrite.length;
++        if (lineEnd <= fileOffset || rewrite.offset >= blockEnd || !LineMatchesDisc(hostPath, rewrite)) {
++            continue;
++        }
++        // The new line, padded with spaces to the old one's length.
++        std::string text(newLine);
++        text.resize(rewrite.length, ' ');
++        // Only the part of the line inside this block.
++        const uint64_t from = std::max(rewrite.offset, fileOffset);
++        const uint64_t to = std::min(lineEnd, blockEnd);
++        std::memcpy(block.data() + (from - fileOffset), text.data() + (from - rewrite.offset), to - from);
++    }
++}
++
++} // namespace TraumaCenterControlTexts
