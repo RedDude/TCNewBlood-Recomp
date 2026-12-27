@@ -1,0 +1,137 @@
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -196,7 +196,10 @@
+ // unless the frame on screen is a drawn scene enlarged or stretched to the window's width (F10,
+ // Graphics, Drawn scenes). Window coordinates to that picture's 640x480; false when the mouse is on a
+ // bar.
+-bool ToGamePicture(float x, float y, int width, int height, float& gameX, float& gameY) {
++struct Picture {
++    float left, top, width, height;
++};
++Picture PictureInWindow(int width, int height) {
+     // New Blood's 640x480 picture is shown as 16:9, the way a wide TV does.
+     const float shape = TraumaCenterDisc::NewBlood() ? 16.0f / 9.0f : kGameWidth / kGameHeight;
+     float pictureWidth = std::min(static_cast<float>(width), height * shape);
+@@ -213,10 +216,13 @@
+     default:
+         break;
+     }
+-    const float left = (width - pictureWidth) / 2.0f;
+-    const float top = (height - pictureHeight) / 2.0f;
+-    gameX = (x - left) / pictureWidth * kGameWidth;
+-    gameY = (y - top) / pictureHeight * kGameHeight;
++    return {(width - pictureWidth) / 2.0f, (height - pictureHeight) / 2.0f, pictureWidth, pictureHeight};
++}
++
++bool ToGamePicture(float x, float y, int width, int height, float& gameX, float& gameY) {
++    const Picture picture = PictureInWindow(width, height);
++    gameX = (x - picture.left) / picture.width * kGameWidth;
++    gameY = (y - picture.top) / picture.height * kGameHeight;
+     return gameX >= 0.0f && gameY >= 0.0f && gameX < kGameWidth && gameY < kGameHeight;
+ }
+ 
+@@ -327,6 +333,68 @@
+     input.pointerY = kpadY / kKpadPerGivenY;
+ }
+ 
++// New Blood holds its pointer still while some tools work (the syringe over a vial and while it injects,
++// among others), and when they are done it slides the pointer, over 30 or 60 steps, to where the remote
++// points by then. A hand keeps aiming at what it sees; a mouse moved meanwhile, unseen, ends far away,
++// and the pointer went there by itself. So when the game lets go of the pointer this says where it was
++// held, once, and the mouse (or the second player's pointer) goes on from there.
++//
++// For each remote: 0x80168C1C holds the pointer, at the position from 0x8051D418 (two floats), and
++// 0x80168CD4 lets go, writing the steps to 0x8051D438, which count down as the pointer is read. With 0
++// steps (a new scene) there is no slide, and nothing to do here.
++//
++// New Blood deja quieto su puntero mientras trabajan algunas herramientas (la jeringa) y al terminar lo
++// lleva hasta donde apunta el control. Con el mouse eso era un salto: ahora sigue desde donde estaba.
++bool PointerLetGo(size_t slot, float& gameX, float& gameY) {
++    static std::array<int32_t, kEmulatedSlots> s_steps{};
++    if (!TraumaCenterDisc::NewBlood()) {
++        return false;
++    }
++    const uint32_t index = static_cast<uint32_t>(slot);
++    const auto steps = static_cast<int32_t>(Memory::Read32(0x8051D438u + index * 4u));
++    const bool letGo = steps > s_steps[slot];
++    s_steps[slot] = steps;
++    if (!letGo) {
++        return false;
++    }
++    gameX = ReadGuestFloat(0x8051D418u + index * 8u);
++    gameY = ReadGuestFloat(0x8051D41Cu + index * 8u);
++    return gameX >= 0.0f && gameY >= 0.0f && gameX < kGameWidth && gameY < kGameHeight;
++}
++
++// A pen on a graphics tablet moves the mouse inside the window (SDL turns its events into the mouse's)
++// but not Windows' own cursor, which stays where it was last. Whenever something under that cursor
++// changes, Windows tells the window its position again, as if the mouse had moved there, and the
++// pointer jumped to it for a moment each time a tool finished or someone spoke. So a position that is
++// just that cursor's, when the cursor has not moved, is not a movement: the last one stays. Returns
++// whether a pen leads the pointer, away from the system's cursor.
++//
++// Con una tableta gráfica el lápiz mueve el puntero de la ventana pero no el cursor de Windows, y
++// Windows vuelve a avisar la posición de ese cursor quieto: el puntero saltaba ahí un instante.
++bool FollowPen(SDL_Window* window, float& x, float& y) {
++    static bool s_known = false;
++    static float s_x = 0.0f, s_y = 0.0f, s_systemX = 0.0f, s_systemY = 0.0f;
++    float systemX = 0.0f;
++    float systemY = 0.0f;
++    int left = 0;
++    int top = 0;
++    SDL_GetGlobalMouseState(&systemX, &systemY);
++    SDL_GetWindowPosition(window, &left, &top);
++    const auto atSystemCursor = [&](float atX, float atY) {
++        return std::fabs(atX + left - systemX) <= 1.5f && std::fabs(atY + top - systemY) <= 1.5f;
++    };
++    if (s_known && systemX == s_systemX && systemY == s_systemY && atSystemCursor(x, y)) {
++        x = s_x;
++        y = s_y;
++    }
++    s_known = true;
++    s_x = x;
++    s_y = y;
++    s_systemX = systemX;
++    s_systemY = systemY;
++    return !atSystemCursor(x, y);
++}
++
+ // True once the left button has been held for kPinchAfterUs without a break; in an operation, at
+ // once (kPinchWhileAskingUs while the game asks something). The wait keeps B off a quick click in
+ // the menus and the story (where B steps back or says no), but in an operation it was a delay before
+@@ -567,6 +635,7 @@
+     int height = 0;
+     if (window != nullptr && SDL_GetWindowSize(window, &width, &height) && width > 0 && height > 0 &&
+         x >= 0.0f && y >= 0.0f && x < width && y < height) {
++        const bool pen = TraumaCenterMouse::IsRunning() && TraumaCenterMouse::FollowPen(window, x, y);
+         input.pointerValid = true;
+         input.pointerX = x / width * 2.0f - 1.0f;
+         input.pointerY = y / height * 2.0f - 1.0f;
+@@ -577,6 +646,13 @@
+             // The game's pointer sits right under the mouse, on the 4:3 picture between the side bars.
+             float gameX = 0.0f;
+             float gameY = 0.0f;
++            // A pen is where the hand is, so there the game's own slide is right.
++            if (TraumaCenterMouse::PointerLetGo(kEmulatedSlot, gameX, gameY) && !pen) {
++                const TraumaCenterMouse::Picture picture = TraumaCenterMouse::PictureInWindow(width, height);
++                x = picture.left + gameX / TraumaCenterMouse::kGameWidth * picture.width;
++                y = picture.top + gameY / TraumaCenterMouse::kGameHeight * picture.height;
++                SDL_WarpMouseInWindow(window, x, y);
++            }
+             const bool onPicture = TraumaCenterMouse::ToGamePicture(x, y, width, height, gameX, gameY);
+             // Both buttons held and the mouse moved forward: the defibrillator's push toward the
+             // screen; moved back, a pull toward the player (the bomb's plugs in 3-6), see
+@@ -686,6 +762,12 @@
+     float x = 0.0f;
+     float y = 0.0f;
+     const float pushed = stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, x, y);
++    float heldX = 0.0f;
++    float heldY = 0.0f;
++    if (TraumaCenterMouse::PointerLetGo(kSecondSlot, heldX, heldY)) {
++        s_x = heldX;
++        s_y = heldY;
++    }
+     // The 640x480 picture is shown 16:9: the same speed on the screen both ways.
+     constexpr float kDownPerAcross = (16.0f / 9.0f) / (4.0f / 3.0f);
+     s_x = std::clamp(s_x + x * pushed * kFullSpeed * seconds, 0.0f, 639.0f);

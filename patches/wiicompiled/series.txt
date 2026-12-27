@@ -81,3 +81,4 @@ aurora-main aurora-wide-picture-band-pieces
 . new-blood-european-disc
 . deterministic-timing
 . new-blood-reading-and-control-texts
+. new-blood-mouse-after-tool
