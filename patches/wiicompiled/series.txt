@@ -82,3 +82,6 @@ aurora-main aurora-wide-picture-band-pieces
 . deterministic-timing
 . new-blood-reading-and-control-texts
 . new-blood-mouse-after-tool
+. test-bot
+. online-lockstep
+. online-lobby

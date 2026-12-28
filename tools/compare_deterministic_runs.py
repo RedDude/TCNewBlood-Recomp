@@ -60,13 +60,21 @@ def prepare_copy(game: Path, folder: Path, settings: list[str]) -> None:
     config.write_text(text, encoding="utf-8")
 
 
-def start(folder: Path, executable: str, script: Path) -> subprocess.Popen:
-    environment = os.environ | {
+def start(folder: Path, executable: str, controls: dict[str, str | None]) -> subprocess.Popen:
+    """Starts a copy. `controls` are the variables that say who plays: NB_DET_SCRIPT, NB_BOT or NB_NET.
+
+    One that is None is left out.
+    """
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith(("NB_DET", "NB_BOT", "NB_NET"))
+    }
+    environment |= {
         "NB_DET": "1",
         "NB_DET_FAST": "1",
         "NB_DET_HASH": str(folder / "fingerprints.txt"),
-        "NB_DET_SCRIPT": str(script),
     }
+    environment |= controls
+    environment = {name: value for name, value in environment.items() if value is not None}
     with (folder / "log.txt").open("wb") as log:
         game = subprocess.Popen(
             [str(folder / executable)], cwd=folder, env=environment, stdout=log, stderr=subprocess.STDOUT
@@ -96,7 +104,9 @@ def main() -> int:
     try:
         for folder in folders:
             prepare_copy(arguments.game, folder, arguments.set)
-            games.append(start(folder, arguments.executable, arguments.script.resolve()))
+            games.append(
+                start(folder, arguments.executable, {"NB_DET_SCRIPT": str(arguments.script.resolve())})
+            )
         deadline = time.monotonic() + arguments.timeout
         while time.monotonic() < deadline:
             runs = [read_samples(folder / "fingerprints.txt") for folder in folders]

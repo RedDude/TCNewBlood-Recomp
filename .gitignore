@@ -5,6 +5,7 @@
 *.wbfs
 *.wia
 *.dol
+/*.zip
 orig/*/*
 !orig/*/.gitkeep
 build/

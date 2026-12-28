@@ -1,0 +1,1135 @@
+diff --git a/runtime/include/bluetooth/lobby.h b/runtime/include/bluetooth/lobby.h
+new file mode 100644
+index 0000000..f56e145
+--- /dev/null
++++ b/runtime/include/bluetooth/lobby.h
+@@ -0,0 +1,27 @@
++#pragma once
++
++// F10 > Online, for Trauma Center: New Blood: two players find each other by address, agree on an
++// operation and play it over the network (netplay.h).
++//
++// Online play needs deterministic mode from the console's first instant and two games that start the
++// same. So the lobby only talks: when both are ready each PC closes the game and opens it again with
++// NB_DET and NB_NET, on a data folder of its own (NB_ONLINE_DATA, "<the usual one>-Online") that starts
++// with no save, the same mods and the first player's language. The player's own saves and settings are
++// never touched.
++//
++// For tests, NB_LOBBY=host:<port>, host:<address>:<port> or <address>:<port> hosts or joins by itself,
++// is ready at once and starts as soon as the other is.
++//
++// F10 > Online: dos jugadores se encuentran por dirección, eligen una operación y la juegan en línea.
++// Al empezar, cada PC vuelve a abrir el juego en modo determinista con una carpeta de datos aparte.
++namespace Lobby {
++
++// The entry in the F10 bar.
++void DrawMenuItem();
++// The lobby's window, while the F10 bar shows, and the notice when an online game loses the other player.
++// Every frame: this is also where the game closes to open again online.
++void Draw(bool barVisible);
++// Whether this copy is an online game, where whatever changes the game's memory must stay as agreed.
++bool Playing();
++
++} // namespace Lobby
+diff --git a/runtime/include/bluetooth/netplay.h b/runtime/include/bluetooth/netplay.h
+index b0a52c5..4e10d60 100644
+--- a/runtime/include/bluetooth/netplay.h
++++ b/runtime/include/bluetooth/netplay.h
+@@ -21,6 +21,10 @@ namespace Netplay {
+ bool Enabled();
+ // The player at this PC: 0 the one who listens, 1 the one who joins.
+ size_t LocalPlayer();
++// How the connection is, and why it was lost.
++enum class Link { Waiting, Playing, Lost };
++Link Status();
++const char* WhyLost();
+ // Once per retrace, in order, before the game runs: takes what this PC's player does now and answers what
+ // both play on this retrace. Waits for the other PC. When the other is gone, or the two games are no
+ // longer the same, says so in the log and from then on the other player is at rest.
+diff --git a/runtime/include/nand_path.h b/runtime/include/nand_path.h
+index b607a9a..6f3a67c 100644
+--- a/runtime/include/nand_path.h
++++ b/runtime/include/nand_path.h
+@@ -186,8 +186,11 @@ inline std::filesystem::path DiscoverNandRootPath() {
+         const auto resolved = ResolveNandRootPath();
+         std::string error;
+         const auto& facts = ::GuestRegion::CurrentFacts();
++        // The console's serial number comes from the time it is made, and the game keeps it in its memory. For
++        // online play both PCs make the same one: that of the deterministic mode's first instant, 2026-01-01.
++        const std::time_t made = RuntimeConfigFile::OnlineDataDirectory() ? 1767225600 : std::time(nullptr);
+         if (!RuntimeNandSettings::Ensure(resolved, error,
+-                {facts.area, facts.model, facts.productCode, facts.video, facts.gameRegion})) {
++                {facts.area, facts.model, facts.productCode, facts.video, facts.gameRegion}, made)) {
+             FailNandRoot(error.c_str(), RuntimeNandSettings::FilePath(resolved));
+         }
+         return resolved;
+diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
+index 0d4adf4..9bce256 100644
+--- a/runtime/include/runtime_config.h
++++ b/runtime/include/runtime_config.h
+@@ -294,7 +294,23 @@ inline const std::optional<std::filesystem::path>& PortableRootDirectory() {
+     return root;
+ }
+ 
++// Online play has a data folder of its own (bluetooth/lobby.h), which this variable names.
++inline const std::optional<std::filesystem::path>& OnlineDataDirectory() {
++    static const std::optional<std::filesystem::path> directory = []() -> std::optional<std::filesystem::path> {
++#ifdef _WIN32
++        const wchar_t* path = _wgetenv(L"NB_ONLINE_DATA");
++#else
++        const char* path = std::getenv("NB_ONLINE_DATA");
++#endif
++        return path != nullptr && *path ? std::optional<std::filesystem::path>(path) : std::nullopt;
++    }();
++    return directory;
++}
++
+ inline std::filesystem::path ApplicationDataDirectory() {
++    if (const auto& online = OnlineDataDirectory()) {
++        return *online;
++    }
+     if (const auto& portableRoot = PortableRootDirectory()) {
+         return *portableRoot / kPortableUserDataDirectoryName;
+     }
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+new file mode 100644
+index 0000000..012ecc2
+--- /dev/null
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -0,0 +1,841 @@
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#else
++#include <arpa/inet.h>
++#include <fcntl.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#endif
++#endif
++
++#include "bluetooth/lobby.h"
++
++#include "aurora_events.h"
++#include "bluetooth/emulated_remote_host.h"
++#include "bluetooth/netplay.h"
++#include "hle/game_mods/new_blood_mods.h"
++#include "runtime_config.h"
++#include "trauma_center_disc.h"
++
++#include <imgui.h>
++
++#include <algorithm>
++#include <array>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <type_traits>
++#include <vector>
++
++namespace Lobby {
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++#ifdef _WIN32
++using Socket = SOCKET;
++constexpr Socket kNoSocket = INVALID_SOCKET;
++void CloseSocket(Socket s) { closesocket(s); }
++#else
++using Socket = int;
++constexpr Socket kNoSocket = -1;
++void CloseSocket(Socket s) { close(s); }
++#endif
++
++constexpr uint32_t kMagic = 0x424C424Eu; // "NBLB"
++constexpr uint32_t kVersion = 1;
++constexpr int kDefaultPort = 27500;
++constexpr auto kSendEvery = std::chrono::milliseconds(50);
++constexpr auto kSilent = std::chrono::seconds(4);        // then the other is not there
++constexpr auto kStartAnswer = std::chrono::seconds(5);   // for the second player to answer "start"
++constexpr auto kStartRepeat = std::chrono::milliseconds(500); // how long that answer is repeated
++
++enum Flag : uint8_t { kReady = 1, kStart = 2, kStarted = 4, kLeaves = 8, kFull = 16 };
++
++// What the first player chooses for both. Little-endian on every PC this runs on.
++struct Choices {
++    uint8_t chapter = 1, episode = 1, difficulty = 2, surgeon = 0;
++    uint8_t briefing = 1, controlMode = 0, widescreen = 0, delay = 4;
++    char language[12] = "english";
++};
++struct Packet {
++    uint32_t magic, version;
++    uint64_t build;    // fingerprint of the game's executable
++    uint32_t revision; // of the choices: "ready" is for the ones the sender has seen
++    uint32_t stamp;    // the sender's clock, ms
++    uint32_t echo;     // the last stamp the sender got, 0 if none
++    uint32_t held;     // and how long ago, ms
++    uint8_t player, flags, zero[2];
++    Choices choices;
++    char name[24];
++};
++static_assert(std::is_trivially_copyable_v<Packet> && sizeof(Choices) == 20 && sizeof(Packet) == 80,
++              "both PCs must agree on the layout");
++
++enum class Phase { Idle, Hosting, Joining, Launching };
++
++// Shared by the window and the thread that talks, under g_mutex.
++struct Shared {
++    Phase phase = Phase::Idle;
++    Choices choices;
++    uint32_t revision = 1;
++    bool automaticDelay = true;
++    bool ready = false; // the second player's
++    bool start = false; // the first player's
++    bool leave = false;
++    std::string name;
++    bool otherHere = false;
++    bool otherReady = false;
++    bool otherSameBuild = true;
++    std::string otherName;
++    float roundTrip = -1.0f; // ms
++    std::string message;
++    std::string bind;   // the address the first player listens on; empty: all
++    std::string target; // the address the second player joins
++    int port = kDefaultPort;
++};
++std::mutex g_mutex;
++Shared g_shared;
++std::thread g_thread;
++
++bool g_open = false;
++bool g_automatic = false; // NB_LOBBY
++
++// ---------------------------------------------------------------- this PC
++std::filesystem::path ExecutablePath() {
++#ifdef _WIN32
++    std::wstring buffer(32768, L'\0');
++    buffer.resize(GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size())));
++    return buffer;
++#elif defined(__APPLE__)
++    std::string buffer(4096, '\0');
++    auto size = static_cast<uint32_t>(buffer.size());
++    return _NSGetExecutablePath(buffer.data(), &size) == 0 ? std::filesystem::path(buffer.c_str())
++                                                           : std::filesystem::path{};
++#else
++    std::error_code ec;
++    return std::filesystem::read_symlink("/proc/self/exe", ec);
++#endif
++}
++
++// Two different builds do not stay the same for long, so they are told apart here. 0: unknown.
++uint64_t Build() {
++    static const uint64_t s_build = [] {
++        std::ifstream file(ExecutablePath(), std::ios::binary);
++        std::vector<char> block(1u << 20);
++        uint64_t hash = 0x9E3779B97F4A7C15ull;
++        while (file) {
++            std::fill(block.begin(), block.end(), '\0');
++            file.read(block.data(), static_cast<std::streamsize>(block.size()));
++            for (size_t i = 0; i < static_cast<size_t>(file.gcount()); i += 8) {
++                uint64_t word;
++                std::memcpy(&word, block.data() + i, 8);
++                hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;
++                hash ^= hash >> 32;
++            }
++        }
++        return file.eof() ? hash : 0;
++    }();
++    return s_build;
++}
++
++bool StartSockets() {
++#ifdef _WIN32
++    static const bool s_started = [] {
++        WSADATA data;
++        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
++    }();
++    return s_started;
++#else
++    return true;
++#endif
++}
++
++// The addresses of this PC, for the first player to tell the second one.
++std::vector<std::string> OwnAddresses() {
++    std::vector<std::string> found;
++    char host[256] = {};
++    if (!StartSockets() || gethostname(host, sizeof host - 1) != 0) {
++        return found;
++    }
++    addrinfo wanted{};
++    wanted.ai_family = AF_INET;
++    addrinfo* list = nullptr;
++    if (getaddrinfo(host, nullptr, &wanted, &list) != 0) {
++        return found;
++    }
++    for (const addrinfo* at = list; at != nullptr; at = at->ai_next) {
++        char text[INET_ADDRSTRLEN] = {};
++        const auto* address = reinterpret_cast<const sockaddr_in*>(at->ai_addr);
++        if (inet_ntop(AF_INET, &address->sin_addr, text, sizeof text) != nullptr &&
++            std::strncmp(text, "127.", 4) != 0 && std::find(found.begin(), found.end(), text) == found.end()) {
++            found.emplace_back(text);
++        }
++    }
++    freeaddrinfo(list);
++    return found;
++}
++
++bool ReadPort(const std::string& text, int& port) {
++    if (text.empty() || text.size() > 5 || text.find_first_not_of("0123456789") != std::string::npos) {
++        return false;
++    }
++    port = std::atoi(text.c_str());
++    return port > 0 && port <= 65535;
++}
++
++// "address" or "address:port".
++bool ReadPlace(const std::string& typed, std::string& address, int& port) {
++    const std::string text = RuntimeConfigFile::Trim(typed);
++    const size_t colon = text.rfind(':');
++    address = text.substr(0, colon);
++    port = kDefaultPort;
++    in_addr parsed{};
++    return inet_pton(AF_INET, address.c_str(), &parsed) == 1 &&
++           (colon == std::string::npos || ReadPort(text.substr(colon + 1), port));
++}
++
++// ---------------------------------------------------------------- the choices
++bool Valid(const Choices& choices) {
++    const auto end = std::find(std::begin(choices.language), std::end(choices.language), '\0');
++    return choices.chapter >= 1 && choices.chapter <= 11 && choices.episode >= 1 && choices.episode <= 16 &&
++           choices.difficulty >= 1 && choices.difficulty <= 3 && choices.surgeon <= 2 && choices.briefing <= 1 &&
++           choices.controlMode < RuntimeConfigFile::kControlModes.size() && choices.widescreen <= 1 &&
++           choices.delay >= 1 && choices.delay <= 30 && end != std::end(choices.language) &&
++           RuntimeConfigFile::IsSupportedLanguage(choices.language);
++}
++
++// Retraces (60 a second) from a control to its effect that let the other's controls arrive in time: half
++// the round trip, some room for packets that come late, and one more.
++uint8_t DelayFor(float roundTrip) {
++    if (roundTrip < 0.0f) {
++        return 4;
++    }
++    return static_cast<uint8_t>(std::clamp(std::ceil((roundTrip * 0.5f + 12.0f) / 16.7f) + 1.0f, 2.0f, 15.0f));
++}
++
++// ---------------------------------------------------------------- the thread that talks
++void Say(Shared& shared, std::string message) {
++    std::fprintf(stderr, "[lobby] %s\n", message.c_str());
++    std::fflush(stderr);
++    shared.message = std::move(message);
++}
++
++void Finish(Socket socket, Phase phase, const char* message) {
++    if (socket != kNoSocket) {
++        CloseSocket(socket);
++    }
++    const std::lock_guard<std::mutex> lock(g_mutex);
++    Say(g_shared, message);
++    g_shared.otherHere = g_shared.otherReady = g_shared.ready = g_shared.start = false;
++    g_shared.phase = phase;
++}
++
++void Talk(bool hosts, std::string place, int port) {
++    const uint64_t build = Build();
++    Socket socket = StartSockets() ? ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) : kNoSocket;
++    sockaddr_in address{};
++    address.sin_family = AF_INET;
++    address.sin_port = htons(static_cast<uint16_t>(port));
++    address.sin_addr.s_addr = htonl(INADDR_ANY);
++    if (!place.empty()) {
++        inet_pton(AF_INET, place.c_str(), &address.sin_addr);
++    }
++    if (socket == kNoSocket ||
++        (hosts && bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0)) {
++        Finish(socket, Phase::Idle, "This port cannot be used. Another program may have it; try a different one.");
++        return;
++    }
++#ifdef _WIN32
++    u_long nonBlocking = 1;
++    ioctlsocket(socket, FIONBIO, &nonBlocking);
++#else
++    fcntl(socket, F_SETFL, fcntl(socket, F_GETFL, 0) | O_NONBLOCK);
++#endif
++
++    const auto began = Clock::now();
++    const auto milliseconds = [&] {
++        return static_cast<uint32_t>(
++                   std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count()) + 1;
++    };
++    sockaddr_in other = address;
++    bool known = !hosts;
++    uint32_t theirStamp = 0, theirStampAt = 0;
++    auto heard = Clock::now();
++    Clock::time_point sent{}, startAsked{}, startedAt{};
++
++    const auto send = [&](const sockaddr_in& to, uint8_t extra) {
++        Packet packet{};
++        {
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            packet.revision = g_shared.revision;
++            packet.choices = g_shared.choices;
++            packet.flags = static_cast<uint8_t>(extra | (g_shared.ready ? kReady : 0) | (g_shared.start ? kStart : 0));
++            std::strncpy(packet.name, g_shared.name.c_str(), sizeof packet.name - 1);
++        }
++        packet.magic = kMagic;
++        packet.version = kVersion;
++        packet.build = build;
++        packet.player = hosts ? 0 : 1;
++        packet.stamp = milliseconds();
++        packet.echo = theirStamp;
++        packet.held = packet.stamp - theirStampAt;
++        sendto(socket, reinterpret_cast<const char*>(&packet), sizeof packet, 0,
++               reinterpret_cast<const sockaddr*>(&to), sizeof to);
++    };
++
++    while (true) {
++        for (int i = 0; i < 64; ++i) {
++            Packet packet;
++            sockaddr_in from{};
++            socklen_t fromSize = sizeof from;
++            const auto size = recvfrom(socket, reinterpret_cast<char*>(&packet), sizeof packet, 0,
++                                       reinterpret_cast<sockaddr*>(&from), &fromSize);
++            if (size < 0) {
++#ifdef _WIN32
++                if (WSAGetLastError() == WSAECONNRESET) { // nobody listens there yet
++                    continue;
++                }
++#endif
++                break;
++            }
++            if (static_cast<size_t>(size) != sizeof packet || packet.magic != kMagic ||
++                packet.player != (hosts ? 1 : 0)) {
++                continue;
++            }
++            const bool same = from.sin_addr.s_addr == other.sin_addr.s_addr && from.sin_port == other.sin_port;
++            if (known && !same) {
++                if (hosts) {
++                    send(from, kFull);
++                }
++                continue;
++            }
++            if ((packet.flags & kFull) != 0) {
++                Finish(socket, Phase::Idle, "Someone else is already playing with them.");
++                return;
++            }
++            if ((packet.flags & kLeaves) != 0) {
++                if (!hosts) {
++                    Finish(socket, Phase::Idle, "The other player closed the lobby.");
++                    return;
++                }
++                heard = Clock::now() - 2 * kSilent;
++                break;
++            }
++            other = from;
++            known = true;
++            heard = Clock::now();
++            theirStamp = packet.stamp;
++            theirStampAt = milliseconds();
++            packet.name[sizeof packet.name - 1] = '\0';
++
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            if (!g_shared.otherHere) {
++                Say(g_shared, "The other player is here.");
++            }
++            g_shared.otherHere = true;
++            g_shared.otherName = packet.name;
++            g_shared.otherSameBuild = build != 0 && packet.build == build && packet.version == kVersion;
++            if (packet.echo != 0) {
++                const auto trip = static_cast<int32_t>(theirStampAt - packet.echo - packet.held);
++                if (trip >= 0 && trip < 5000) {
++                    const auto now = static_cast<float>(trip);
++                    g_shared.roundTrip =
++                        g_shared.roundTrip < 0.0f ? now : g_shared.roundTrip + (now - g_shared.roundTrip) * 0.1f;
++                }
++            }
++            if (hosts) {
++                g_shared.otherReady = g_shared.otherSameBuild && (packet.flags & kReady) != 0 &&
++                                      packet.revision == g_shared.revision;
++                if (g_shared.start && (packet.flags & kStarted) != 0) {
++                    CloseSocket(socket); // the game listens on this same port
++                    Say(g_shared, "Starting.");
++                    g_shared.phase = Phase::Launching;
++                    return;
++                }
++            } else if (Valid(packet.choices) && startedAt == Clock::time_point{}) {
++                if (packet.revision != g_shared.revision) {
++                    g_shared.ready = g_automatic; // the choices changed: this player looks at them again
++                    g_shared.revision = packet.revision;
++                }
++                g_shared.choices = packet.choices;
++                if ((packet.flags & kStart) != 0 && g_shared.ready && g_shared.otherSameBuild) {
++                    startedAt = Clock::now();
++                    Say(g_shared, "Starting.");
++                }
++            }
++        }
++
++        const auto now = Clock::now();
++        if (startedAt != Clock::time_point{} && now - startedAt > kStartRepeat) {
++            CloseSocket(socket);
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            g_shared.phase = Phase::Launching;
++            return;
++        }
++        bool leave = false;
++        {
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            leave = g_shared.leave && startedAt == Clock::time_point{};
++            if (g_shared.otherHere && now - heard > kSilent) {
++                Say(g_shared, hosts ? "The other player left." : "The other player does not answer.");
++                g_shared.otherHere = g_shared.otherReady = g_shared.ready = g_shared.start = false;
++                g_shared.roundTrip = -1.0f;
++                known = !hosts;
++                theirStamp = 0;
++            }
++            if (!g_shared.start) {
++                startAsked = {};
++            } else if (startAsked == Clock::time_point{}) {
++                startAsked = now;
++            } else if (now - startAsked > kStartAnswer) {
++                g_shared.start = false;
++                Say(g_shared, "The other player did not answer. Try again.");
++            }
++        }
++        if (leave) {
++            for (int i = 0; known && i < 3; ++i) {
++                send(other, kLeaves);
++            }
++            Finish(socket, Phase::Idle, "");
++            return;
++        }
++        if (known && now - sent >= kSendEvery) {
++            send(other, startedAt != Clock::time_point{} ? kStarted : 0);
++            sent = now;
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(2));
++    }
++}
++
++void Begin(bool hosts, std::string place, int port) {
++    if (g_thread.joinable()) {
++        g_thread.join(); // it ended: the lobby was idle
++    }
++    {
++        const std::lock_guard<std::mutex> lock(g_mutex);
++        Shared& shared = g_shared;
++        shared.phase = hosts ? Phase::Hosting : Phase::Joining;
++        shared.message.clear();
++        shared.otherHere = shared.otherReady = shared.start = shared.leave = false;
++        shared.otherSameBuild = true;
++        shared.ready = false;
++        shared.revision = hosts ? 1 : 0;
++        shared.roundTrip = -1.0f;
++        shared.port = port;
++        (hosts ? shared.bind : shared.target) = place;
++        if (hosts) {
++            shared.choices.controlMode = static_cast<uint8_t>(Bluetooth::CurrentControlMode());
++            shared.choices.widescreen = RuntimeConfigFile::WidescreenEnabled(false) ? 1 : 0;
++            const std::string language = RuntimeConfigFile::Language();
++            std::memset(shared.choices.language, 0, sizeof shared.choices.language);
++            std::strncpy(shared.choices.language, language.c_str(), sizeof shared.choices.language - 1);
++        }
++    }
++    g_thread = std::thread(Talk, hosts, std::move(place), port);
++}
++
++// ---------------------------------------------------------------- opening the game again
++void SetVariable(const char* name, const std::string& value) { // empty: none
++#ifdef _WIN32
++    const std::wstring wideName(name, name + std::strlen(name));
++    const std::wstring wide = RuntimeConfigFile::PathFromUtf8(value).wstring();
++    SetEnvironmentVariableW(wideName.c_str(), value.empty() ? nullptr : wide.c_str());
++#else
++    value.empty() ? unsetenv(name) : setenv(name, value.c_str(), 1);
++#endif
++}
++
++// Closes this copy and opens the game again with the variables set. Comes back only if it cannot.
++void OpenAgain() {
++#ifdef _WIN32
++    const std::wstring executable = ExecutablePath().wstring();
++    std::wstring command = L"\"" + executable + L"\"";
++    STARTUPINFOW startup{};
++    startup.cb = sizeof startup;
++    PROCESS_INFORMATION process{};
++    if (CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup,
++                       &process)) {
++        AllowSetForegroundWindow(process.dwProcessId);
++        ExitForAuroraWindowClose();
++    }
++#else
++    const std::string executable = ExecutablePath().string();
++    for (int fd = 3; fd < 1024; ++fd) {
++        fcntl(fd, F_SETFD, FD_CLOEXEC);
++    }
++    char* const arguments[] = {const_cast<char*>(executable.c_str()), nullptr};
++    execv(executable.c_str(), arguments);
++#endif
++}
++
++// The data folder of online play: the player's settings, except whatever the game itself can notice, which
++// is the same on both PCs, and no save. False if it could not be made.
++bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices) {
++    namespace fs = std::filesystem;
++    const fs::path usual = RuntimeConfigFile::ApplicationDataDirectory();
++    std::error_code ec;
++    fs::create_directories(folder, ec);
++    fs::remove_all(folder / "NAND", ec);
++    if (ec) {
++        return false;
++    }
++    for (const auto& entry : fs::directory_iterator(usual, ec)) { // the settings and the keys
++        std::error_code failed;
++        if (entry.is_regular_file(failed)) {
++            fs::copy_file(entry.path(), folder / entry.path().filename(), fs::copy_options::overwrite_existing, failed);
++            if (failed) {
++                return false;
++            }
++        }
++    }
++    const fs::path config = folder / RuntimeConfigFile::kConfigFileName;
++    const auto set = [&](const char* section, const char* key, const std::string& value) {
++        return RuntimeConfigFile::WriteSettingFile(config, section, key, value);
++    };
++    char mods[512];
++    std::snprintf(mods, sizeof mods,
++                  "{ new_blood_quick_start = true, new_blood_quick_chapter = %d.0, new_blood_quick_episode = %d.0, "
++                  "new_blood_quick_difficulty = %d.0, new_blood_quick_surgeon = %d.0, new_blood_quick_players = 2.0, "
++                  "new_blood_quick_briefing = %s, new_blood_skip_startup_screens = true, "
++                  "new_blood_skip_opening = true }",
++                  choices.chapter, choices.episode, choices.difficulty, choices.surgeon,
++                  choices.briefing != 0 ? "true" : "false");
++    // Whole tables: a mod, a save folder or replaced disc files on one PC only would tell the games apart.
++    const std::string disc =
++        RuntimeConfigFile::PathToUtf8(fs::absolute(RuntimeConfigFile::ResolvedDvdRoot(), ec));
++    return !ec && set("", "mods", mods) &&
++           set("", "paths", "{ dvd_root = " + RuntimeConfigFile::FormatString(disc) + " }") &&
++           set("console", "language", RuntimeConfigFile::FormatString(choices.language)) &&
++           set("video", "widescreen", choices.widescreen != 0 ? "true" : "false") &&
++           set("controls", "mode",
++               RuntimeConfigFile::FormatString(RuntimeConfigFile::kControlModes[choices.controlMode])) &&
++           set("controls", "pause_when_unfocused", "false") && set("speed", "hold_to_fast_forward", "false");
++}
++
++void Launch(const Shared& agreed, bool hosts) {
++    std::filesystem::path folder = RuntimeConfigFile::ApplicationDataDirectory();
++    folder.replace_filename(folder.filename().concat("-Online"));
++    bool prepared = false;
++    try {
++        prepared = PrepareFolder(folder, agreed.choices);
++    } catch (const std::exception& error) {
++        std::fprintf(stderr, "[lobby] %s\n", error.what());
++    }
++    if (prepared) {
++        const std::string port = std::to_string(agreed.port);
++        SetVariable("NB_DET", "1");
++        SetVariable("NB_NET", hosts ? "listen:" + (agreed.bind.empty() ? "" : agreed.bind + ":") + port
++                                    : agreed.target + ":" + port);
++        SetVariable("NB_NET_DELAY", std::to_string(agreed.choices.delay));
++        SetVariable("NB_ONLINE_DATA", RuntimeConfigFile::PathToUtf8(folder));
++        SetVariable("NB_LOBBY", "");
++        OpenAgain();
++        for (const char* name : {"NB_DET", "NB_NET", "NB_NET_DELAY", "NB_ONLINE_DATA"}) {
++            SetVariable(name, "");
++        }
++    }
++    const std::lock_guard<std::mutex> lock(g_mutex);
++    g_shared.phase = Phase::Idle;
++    Say(g_shared, prepared ? "The game could not be opened again."
++                           : "The folder for online play could not be prepared.");
++}
++
++// ---------------------------------------------------------------- the window
++struct Typed {
++    char name[24] = {};
++    char address[64] = {};
++    int port = kDefaultPort;
++};
++
++Typed& Fields() {
++    static Typed s_typed = [] {
++        Typed typed;
++        try {
++            const auto document = toml::parse(RuntimeConfigFile::ResolveConfigPath());
++            const auto text = [&](const char* key) {
++                return RuntimeConfigFile::FindConfigValue<std::string>(document, "online", key).value_or("");
++            };
++            std::strncpy(typed.name, text("name").c_str(), sizeof typed.name - 1);
++            std::strncpy(typed.address, text("address").c_str(), sizeof typed.address - 1);
++            typed.port = std::clamp(
++                static_cast<int>(RuntimeConfigFile::FindConfigInt(document, "online", "port").value_or(kDefaultPort)),
++                1, 65535);
++        } catch (const std::exception&) {
++        }
++        return typed;
++    }();
++    return s_typed;
++}
++
++void KeepFields() {
++    const Typed& typed = Fields();
++    RuntimeConfigFile::WriteSetting("online", "name", RuntimeConfigFile::FormatString(typed.name));
++    RuntimeConfigFile::WriteSetting("online", "address", RuntimeConfigFile::FormatString(typed.address));
++    RuntimeConfigFile::WriteSetting("online", "port", std::to_string(typed.port));
++}
++
++bool Pick(const char* label, uint8_t& value, const char* const* names, int count, int first) {
++    int current = value - first;
++    if (!ImGui::Combo(label, &current, names, count)) {
++        return false;
++    }
++    value = static_cast<uint8_t>(current + first);
++    return true;
++}
++
++void DrawIdle(const std::string& message) {
++    static std::string s_problem;
++    Typed& typed = Fields();
++    const auto begin = [&](bool hosts, const std::string& address, int port) {
++        s_problem.clear();
++        KeepFields();
++        {
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            g_shared.name = typed.name[0] != '\0' ? typed.name : hosts ? "Player 1" : "Player 2";
++        }
++        Begin(hosts, address, port);
++    };
++    ImGui::InputText("Your name", typed.name, sizeof typed.name);
++    ImGui::SeparatorText("Create a game");
++    ImGui::InputInt("Port (UDP)", &typed.port, 0);
++    typed.port = std::clamp(typed.port, 1, 65535);
++    if (ImGui::Button("Create")) {
++        begin(true, "", typed.port);
++    }
++    ImGui::SeparatorText("Join a game");
++    ImGui::InputTextWithHint("Address", "192.168.0.10:27500", typed.address, sizeof typed.address);
++    if (ImGui::Button("Join")) {
++        std::string address;
++        int port = 0;
++        if (ReadPlace(typed.address, address, port)) {
++            begin(false, address, port);
++        } else {
++            s_problem = "Write the address the other player sees, such as 192.168.0.10:27500.";
++        }
++    }
++    const std::string& shown = s_problem.empty() ? message : s_problem;
++    if (!shown.empty()) {
++        ImGui::Separator();
++        ImGui::TextWrapped("%s", shown.c_str());
++    }
++    ImGui::Separator();
++    ImGui::TextDisabled("Over the internet, the one who creates the game must open that UDP port in their router,");
++    ImGui::TextDisabled("or both can use a private network such as Tailscale or ZeroTier.");
++}
++
++void DrawRoom(Shared& shared) {
++    static const char* const kDifficulties[] = {"Easy", "Normal", "Hard"};
++    static const char* const kSurgeons[] = {"Ask in the game", "Markus", "Valerie"};
++    const bool hosts = shared.phase == Phase::Hosting;
++    if (hosts) {
++        static const std::vector<std::string> s_addresses = OwnAddresses();
++        ImGui::TextUnformatted("Tell the other player one of these addresses:");
++        for (const std::string& address : s_addresses) {
++            const std::string place = address + ":" + std::to_string(shared.port);
++            ImGui::PushID(address.c_str());
++            ImGui::BulletText("%s", place.c_str());
++            ImGui::SameLine();
++            if (ImGui::SmallButton("Copy")) {
++                ImGui::SetClipboardText(place.c_str());
++            }
++            ImGui::PopID();
++        }
++        ImGui::TextDisabled("They work on the same network. Over the internet it is your public address.");
++    } else {
++        ImGui::Text("Joining %s:%d", shared.target.c_str(), shared.port);
++    }
++
++    ImGui::SeparatorText("Players");
++    const std::string other = shared.otherHere ? shared.otherName : "waiting...";
++    ImGui::Text("1  %s", hosts ? shared.name.c_str() : other.c_str());
++    ImGui::Text("2  %s%s", hosts ? other.c_str() : shared.name.c_str(),
++                (hosts ? shared.otherReady : shared.ready) ? "  (ready)" : "");
++    if (shared.otherHere && shared.roundTrip >= 0.0f) {
++        ImGui::TextDisabled("Ping: %.0f ms", static_cast<double>(shared.roundTrip));
++    }
++
++    ImGui::SeparatorText("Operation");
++    ImGui::BeginDisabled(!hosts || shared.start);
++    Choices& choices = shared.choices;
++    int chapter = choices.chapter, episode = choices.episode;
++    bool changed = NewBloodQuickStart::ChooseOperation("Operation##online", chapter, episode);
++    choices.chapter = static_cast<uint8_t>(chapter);
++    choices.episode = static_cast<uint8_t>(episode);
++    changed |= Pick("Difficulty", choices.difficulty, kDifficulties, 3, 1);
++    changed |= Pick("Surgeon", choices.surgeon, kSurgeons, 3, 0);
++    bool briefing = choices.briefing != 0;
++    if (ImGui::Checkbox("Show the briefing first", &briefing)) {
++        choices.briefing = briefing ? 1 : 0;
++        changed = true;
++    }
++    if (hosts) {
++        ImGui::Checkbox("Choose the delay by the ping", &shared.automaticDelay);
++        if (shared.start) {
++            // Agreed already: the second player may have it by now.
++        } else if (shared.automaticDelay) {
++            choices.delay = DelayFor(shared.roundTrip);
++        } else {
++            int delay = choices.delay;
++            ImGui::SliderInt("Delay (frames)", &delay, 1, 15);
++            choices.delay = static_cast<uint8_t>(std::clamp(delay, 1, 15));
++        }
++    }
++    ImGui::EndDisabled();
++    ImGui::TextDisabled("Delay: %d frames (%d ms) from a control to its effect.", choices.delay,
++                        choices.delay * 1000 / 60);
++    ImGui::TextDisabled("Language: %s. Language, controls and picture shape are the first player's.",
++                        choices.language);
++    if (changed) {
++        ++shared.revision;
++        shared.otherReady = false;
++    }
++
++    ImGui::Separator();
++    if (shared.otherHere && !shared.otherSameBuild) {
++        ImGui::TextWrapped("The two games are not the same version, so they cannot play together. Both need the same "
++                           "TraumaCenterNB.exe.");
++    } else if (!shared.message.empty()) {
++        ImGui::TextWrapped("%s", shared.message.c_str());
++    }
++    if (hosts) {
++        ImGui::BeginDisabled(!shared.otherReady || shared.start);
++        if (ImGui::Button(shared.start ? "Starting..." : "Start")) {
++            shared.start = true;
++        }
++        ImGui::EndDisabled();
++    } else {
++        ImGui::BeginDisabled(!shared.otherHere || !shared.otherSameBuild);
++        ImGui::Checkbox("Ready", &shared.ready);
++        ImGui::EndDisabled();
++    }
++    ImGui::SameLine();
++    if (ImGui::Button("Leave")) {
++        shared.leave = true;
++    }
++    ImGui::TextDisabled("The game closes and opens again to start. It uses a new save, kept apart from yours.");
++}
++
++// NB_LOBBY, once.
++void BeginByItself() {
++    static bool s_looked = false;
++    const char* wanted = s_looked ? nullptr : std::getenv("NB_LOBBY");
++    s_looked = true;
++    if (wanted == nullptr) {
++        return;
++    }
++    std::string text = wanted;
++    const bool hosts = text.rfind("host:", 0) == 0;
++    std::string address;
++    int port = 0;
++    if (hosts) {
++        text = text.substr(5);
++    }
++    if (!(hosts && ReadPort(text, port)) && !ReadPlace(text, address, port)) {
++        std::fprintf(stderr, "[lobby] NB_LOBBY is host:<port>, host:<address>:<port> or <address>:<port>\n");
++        return;
++    }
++    g_automatic = g_open = true;
++    g_shared.name = hosts ? "Player 1" : "Player 2";
++    g_shared.choices.surgeon = 1;
++    Begin(hosts, hosts && address.empty() ? "" : address, port);
++}
++
++void DrawOnline() {
++    ImGui::TextUnformatted(Netplay::Status() == Netplay::Link::Playing ? "You are playing online."
++                                                                       : "The other player is not here any more.");
++    ImGui::TextDisabled("The mods, the controls' mode and the picture's shape stay as both agreed.");
++    if (ImGui::Button("Go back to my own game")) {
++        for (const char* name : {"NB_DET", "NB_NET", "NB_NET_DELAY", "NB_ONLINE_DATA"}) {
++            SetVariable(name, "");
++        }
++        OpenAgain();
++    }
++    ImGui::TextDisabled("The game closes and opens again, with your saves. What was played online is not kept.");
++}
++
++void DrawLost() {
++    const ImGuiViewport* viewport = ImGui::GetMainViewport();
++    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + 8.0f),
++                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
++    ImGui::SetNextWindowBgAlpha(0.7f);
++    if (ImGui::Begin("Online notice", nullptr,
++                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
++                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing)) {
++        ImGui::Text("Online play ended: %s.", Netplay::WhyLost());
++        ImGui::TextUnformatted("You can finish alone, or go back with F10 > Online.");
++    }
++    ImGui::End();
++}
++
++} // namespace
++
++bool Playing() { return Netplay::Enabled(); }
++
++void DrawMenuItem() {
++    if (TraumaCenterDisc::NewBlood() && ImGui::MenuItem("Online", nullptr, g_open)) {
++        g_open = !g_open;
++    }
++}
++
++void Draw(bool barVisible) {
++    if (!TraumaCenterDisc::NewBlood()) {
++        return;
++    }
++    if (!Playing()) {
++        BeginByItself();
++        std::unique_lock<std::mutex> lock(g_mutex);
++        if (g_automatic && g_shared.phase == Phase::Hosting && !g_shared.start && g_shared.otherReady && g_shared.roundTrip >= 0.0f) {
++            g_shared.choices.delay = DelayFor(g_shared.roundTrip);
++            g_shared.start = true;
++        }
++        if (g_shared.phase == Phase::Launching) {
++            const Shared agreed = g_shared;
++            lock.unlock();
++            Launch(agreed, agreed.target.empty());
++            return;
++        }
++    } else if (Netplay::Status() == Netplay::Link::Lost && !barVisible) {
++        DrawLost();
++    }
++    if (!g_open || !barVisible) {
++        return;
++    }
++    const ImGuiViewport* viewport = ImGui::GetMainViewport();
++    ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + viewport->Size.y * 0.5f),
++                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
++    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(viewport->Size.x, viewport->Size.y * 0.9f));
++    if (ImGui::Begin("Online", &g_open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
++        std::unique_lock<std::mutex> lock(g_mutex);
++        if (Playing()) {
++            DrawOnline();
++        } else if (g_shared.phase == Phase::Idle) {
++            const std::string message = g_shared.message;
++            lock.unlock();
++            DrawIdle(message);
++        } else {
++            DrawRoom(g_shared);
++        }
++    }
++    ImGui::End();
++}
++
++} // namespace Lobby
+diff --git a/runtime/src/hle/bluetooth/netplay.cpp b/runtime/src/hle/bluetooth/netplay.cpp
+index c26f1e4..21c896c 100644
+--- a/runtime/src/hle/bluetooth/netplay.cpp
++++ b/runtime/src/hle/bluetooth/netplay.cpp
+@@ -77,6 +77,7 @@ static_assert(sizeof(Entry) == 36 && offsetof(Packet, entries) == 24, "both PCs
+ enum class State { NotStarted, Playing, Alone };
+ 
+ State g_state = State::NotStarted;
++const char* g_whyLost = "";
+ Socket g_socket = kNoSocket;
+ sockaddr_in g_other{};
+ bool g_otherKnown = false;
+@@ -152,6 +153,7 @@ uint32_t MemoryPiece(uint32_t retrace) {
+ void PlayAlone(const char* why) {
+     Log("[net] %s: the other player is at rest from here on\n", why);
+     g_state = State::Alone;
++    g_whyLost = why;
+     if (g_socket != kNoSocket) {
+ #ifdef _WIN32
+         closesocket(g_socket);
+@@ -351,6 +353,12 @@ bool SameMemory(uint32_t retrace) {
+ 
+ bool Enabled() { return Setting() != nullptr && DetClock::Enabled(); }
+ 
++Link Status() {
++    return g_state == State::Playing ? Link::Playing : g_state == State::Alone ? Link::Lost : Link::Waiting;
++}
++
++const char* WhyLost() { return g_whyLost; }
++
+ size_t LocalPlayer() {
+     static const size_t s_player = Setting() != nullptr && std::strncmp(Setting(), "listen:", 7) != 0 ? 1 : 0;
+     return s_player;
+diff --git a/runtime/src/hle/game_mods/new_blood_mods.h b/runtime/src/hle/game_mods/new_blood_mods.h
+index 3e986ed..9eab4ec 100644
+--- a/runtime/src/hle/game_mods/new_blood_mods.h
++++ b/runtime/src/hle/game_mods/new_blood_mods.h
+@@ -9,6 +9,8 @@
+ 
+ namespace NewBloodQuickStart {
+ void DrawSettings();
++// A list of the game's operations. True when another one is chosen.
++bool ChooseOperation(const char* label, int& chapter, int& episode);
+ bool RunTitle(CpuContext* ctx);
+ bool RunEpisodeSetUp(CpuContext* ctx);
+ bool RunEpisodeChoice(CpuContext* ctx);
+diff --git a/runtime/src/hle/game_mods/new_blood_quick_start.cpp b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+index 87384a1..05fb187 100644
+--- a/runtime/src/hle/game_mods/new_blood_quick_start.cpp
++++ b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+@@ -214,6 +214,7 @@ constexpr uint32_t kFree = 0x8015CB1Cu;
+ constexpr uint32_t kClear = 0x8000443Cu;        // memset
+ constexpr uint32_t kCopy = 0x80004338u;         // memcpy
+ constexpr uint32_t kSetPlayers = 0x8015A088u;   // 0: one, 1: two
++constexpr uint32_t kKeepRemote = 0x80167D24u;   // r3 the remote: the game no longer turns it away
+ constexpr uint32_t kSetDifficulty = 0x8015A070u;
+ constexpr uint32_t kSetFlag = 0x8015516Cu;
+ constexpr uint32_t kSkipStory = 0x90Bu;
+@@ -293,7 +294,13 @@ void ApplyChoices(CpuContext* ctx) {
+     if (difficulty > 0) {
+         Call(kSetDifficulty, ctx, {1u << (difficulty - 1)});
+     }
+-    Call(kSetPlayers, ctx, {static_cast<uint32_t>(g_players.load(std::memory_order_relaxed) - 1)});
++    const int players = g_players.load(std::memory_order_relaxed);
++    Call(kSetPlayers, ctx, {static_cast<uint32_t>(players - 1)});
++    if (players == 2) {
++        // The screen that asks for the players does this once the second remote is there (0x80189EB8).
++        // Without it the game disconnects that remote every time it connects.
++        Call(kKeepRemote, ctx, {1});
++    }
+ }
+ 
+ // Whether there is an operation to start, and which. An episode that is not there is forgotten.
+@@ -339,11 +346,9 @@ void Choice(const char* label, const char* key, std::atomic_int& value, const ch
+ 
+ } // namespace
+ 
+-void DrawSettings() {
+-    const int chapter = g_chapter.load(std::memory_order_relaxed);
+-    const int episode = g_episode.load(std::memory_order_relaxed);
+-    ImGui::SeparatorText("Quick start");
+-    if (ImGui::BeginCombo("Operation", Label(chapter, episode).c_str(), ImGuiComboFlags_HeightLarge)) {
++bool ChooseOperation(const char* label, int& chapter, int& episode) {
++    bool changed = false;
++    if (ImGui::BeginCombo(label, Label(chapter, episode).c_str(), ImGuiComboFlags_HeightLarge)) {
+         for (int c = 1; c < static_cast<int>(kChapterCount); ++c) {
+             const int count = static_cast<int>(std::min<uint32_t>(Memory::Read32(kChapters + c * 8 + 4), 16));
+             bool titled = false;
+@@ -359,14 +364,26 @@ void DrawSettings() {
+                 }
+                 ImGui::PushID(c * 100 + e);
+                 if (ImGui::Selectable(Label(c, e).c_str(), c == chapter && e == episode)) {
+-                    SaveNumber(kChapterKey, g_chapter, c);
+-                    SaveNumber(kEpisodeKey, g_episode, e);
++                    chapter = c;
++                    episode = e;
++                    changed = true;
+                 }
+                 ImGui::PopID();
+             }
+         }
+         ImGui::EndCombo();
+     }
++    return changed;
++}
++
++void DrawSettings() {
++    int chapter = g_chapter.load(std::memory_order_relaxed);
++    int episode = g_episode.load(std::memory_order_relaxed);
++    ImGui::SeparatorText("Quick start");
++    if (ChooseOperation("Operation", chapter, episode)) {
++        SaveNumber(kChapterKey, g_chapter, chapter);
++        SaveNumber(kEpisodeKey, g_episode, episode);
++    }
+     static const char* const kSaves[] = {"The one played the longest", "File 1", "File 2", "File 3", "File 4"};
+     static const char* const kDifficulties[] = {"The save's", "Easy", "Normal", "Hard"};
+     static const char* const kSurgeons[] = {"Ask in the game", "Markus", "Valerie"};
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index 4bd351a..fce13a2 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "hle/gx/gx_frame_trace.h"
+ #include "bluetooth/emulated_remote_host.h"
++#include "bluetooth/lobby.h"
+ #include "foreign_game_options.h"
+ #include "guest_abi/guest_region.h"
+ #include "trauma_center_disc.h"
+@@ -1146,6 +1147,8 @@ void DrawControlModeSetting() {
+         ImGui::BeginDisabled();
+     }
+     const int current = static_cast<int>(Bluetooth::CurrentControlMode());
++    // Online, both players' games have the same mode, chosen in the lobby.
++    ImGui::BeginDisabled(Lobby::Playing());
+     if (ImGui::BeginCombo("Controls", kChoices[static_cast<size_t>(current)].label)) {
+         for (size_t i = 0; i < kChoices.size(); ++i) {
+             const bool isSelected = static_cast<int>(i) == current;
+@@ -1159,6 +1162,7 @@ void DrawControlModeSetting() {
+         }
+         ImGui::EndCombo();
+     }
++    ImGui::EndDisabled();
+     PushMenuTextWrap();
+     ImGui::TextDisabled("%s", kChoices[static_cast<size_t>(current)].help);
+     if (TraumaCenterDisc::NewBlood()) {
+@@ -1176,7 +1180,7 @@ void DrawControlModeSetting() {
+         ImGui::EndDisabled();
+     }
+     bool pause = ForeignGameOptions::g_pauseWhenUnfocused.load(std::memory_order_relaxed);
+-    if (ImGui::Checkbox("Pause when the window is in the background", &pause)) {
++    if (!Lobby::Playing() && ImGui::Checkbox("Pause when the window is in the background", &pause)) {
+         ForeignGameOptions::g_pauseWhenUnfocused.store(pause, std::memory_order_relaxed);
+         RuntimeConfigFile::SetPauseWhenUnfocused(pause);
+     }
+@@ -1495,7 +1499,9 @@ void DrawGraphicsSettings() {
+     // effects. Another game has neither, so it gets the one choice that does something for it.
+     const bool foreignGame = GuestRegion::IsForeignGame();
+     if (foreignGame && TraumaCenterDisc::Running()) {
++        ImGui::BeginDisabled(Lobby::Playing()); // both players' games have the same picture
+         DrawTraumaCenterPictureSettings();
++        ImGui::EndDisabled();
+     } else if (foreignGame) {
+         if (ImGui::BeginCombo("Picture", g_widescreen ? "Wide (fills the window)" : "Original (4:3)")) {
+             if (ImGui::Selectable("Wide (fills the window)", g_widescreen) && !g_widescreen) {
+@@ -2302,17 +2308,19 @@ void DrawTopBar() {
+     }
+ 
+     // Game mods that are on and have something to show (hle/game_mods/).
+-    if (GameMods::HasSettings() && ImGui::BeginMenu("Mods")) {
++    if (GameMods::HasSettings() && ImGui::BeginMenu("Mods", !Lobby::Playing())) {
+         GameMods::DrawSettings();
+         ImGui::EndMenu();
+     }
+ 
+     // The game's cheats, apart from the mods (hle/game_mods/).
+-    if (GameMods::HasCheats() && ImGui::BeginMenu("Cheats")) {
++    if (GameMods::HasCheats() && ImGui::BeginMenu("Cheats", !Lobby::Playing())) {
+         GameMods::DrawCheats();
+         ImGui::EndMenu();
+     }
+ 
++    Lobby::DrawMenuItem();
++
+     const ImGuiStyle& style = ImGui::GetStyle();
+     const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
+     const float exitWidth = ImGui::CalcTextSize("X").x + style.FramePadding.x * 2.0f;
+@@ -2515,6 +2523,7 @@ void Draw() noexcept {
+     }
+     DrawFpsOverlay();
+     DrawTopBar();
++    Lobby::Draw(g_topBarVisible);
+     DrawExitPrompt();
+     DrawRestartPrompt();
+     controller_mapping_wizard::Draw();

@@ -1,0 +1,1191 @@
+diff --git a/runtime/include/bluetooth/test_bot.h b/runtime/include/bluetooth/test_bot.h
+new file mode 100644
+index 0000000..114c42a
+--- /dev/null
++++ b/runtime/include/bluetooth/test_bot.h
+@@ -0,0 +1,774 @@
++#pragma once
++
++// A bot that plays Trauma Center: New Blood to test it: whether the game closes or freezes, and whether
++// two copies with the same controls stay identical (docs/TEST_BOT.md). It only decides what the hands
++// do: a pointer on the 640x480 picture, the buttons and the Nunchuk's stick. emulated_remote_host.cpp
++// gives those to the emulated Wii Remotes where a player's go in, so the game cannot tell them apart.
++// Nothing here writes to the game.
++//
++// In an operation it does what the operation's script asks for: it sees the wounds the script put on the
++// patient, the incision and the tools it lets the player use (test_bot_eyes.h), and knows what each type
++// of wound needs (Needs). The game counts what goes well (its chain), which tells it whether a step
++// worked. Now and then it does anything at all, as a player who gets it wrong. Elsewhere it reads on and
++// presses things.
++//
++// The same seed and the same game give the same play: no clock and no other source of chance.
++// Pure code, with no guest memory and no SDL.
++//
++// Un bot que juega para probar el juego: hace lo que pide el guion de la operación, herida por herida.
++// Solo mueve los controles, por donde entran los del jugador; nunca escribe en la memoria del juego. Con
++// la misma semilla juega siempre igual.
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <initializer_list>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace TestBot {
++
++// The tool menu, clockwise from the top. The game numbers them from 1 in this order.
++enum Tool { kGel, kSyringe, kSutures, kDrain, kLaser, kUltrasound, kScalpel, kForceps, kTools };
++
++// The type of the wound that is the incision, seen as its points.
++constexpr uint32_t kIncision = 0x30;
++// The types that keep the step they are at.
++constexpr uint32_t kTumor = 0x21, kBone = 0xA0, kBentBone = 0x9F;
++
++// Something the operation's script put on the patient.
++struct Wound {
++    uint32_t id = 0;
++    uint32_t type = 0;
++    float x = 0.0f, y = 0.0f;  // on the 640x480 picture
++    float fromX = 0.0f, fromY = 0.0f, toX = 0.0f, toY = 0.0f;  // its ends, for the long ones
++    float angle = 0.0f;        // how far a piece of bone is from its right turn, in radians
++    int step = -1;             // the step of its care (Needs), when the game keeps it
++    bool ready = false;        // it has a place and can be treated: a few types are the whole organ
++};
++
++struct IncisionPoint {
++    float x = 0.0f, y = 0.0f;
++    bool gel = false, cut = false;
++};
++
++// What the bot sees of the game before each frame.
++struct Senses {
++    bool operating = false;    // the tools are out
++    bool paused = false;       // the pause menu is open, whoever opened it
++    bool textWaiting = false;  // a line of text waits for A
++    float vitals = 0.0f;       // 0..100, as the bar shows them; only while operating
++    uint32_t chain = 0;        // what went well in a row; a miss takes it back to 0
++    uint32_t tool = 0;         // the player's tool, as the game numbers it
++    std::array<bool, kTools> locked{};  // the tools the script does not let them use now
++    std::vector<IncisionPoint> incision;
++    bool closing = false;  // it is sutured already: gel on it, and the bandage
++    int medicines = 0;     // the bottles beside the one for the vitals
++    std::vector<Wound> wounds;
++    // The synthetic membrane, once a wound asks for it: where it is and the type of wound it is for. The
++    // nurse brings it when a player takes the forceps.
++    bool membrane = false;
++    float membraneX = 0.0f, membraneY = 0.0f;
++    uint32_t membraneFor = 0;
++};
++
++// What the hands do in a frame, as a line of the input script says it (ScriptedFrame).
++struct Controls {
++    float x = 320.0f;
++    float y = 240.0f;
++    std::string keys;
++    float stickX = 0.0f;
++    float stickY = 0.0f;
++    bool operator==(const Controls&) const = default;
++};
++
++class Bot {
++public:
++    explicit Bot(uint64_t seed) : m_random(seed) {}
++
++    Controls Play(const Senses& senses) {
++        if (senses.operating != m_operating) {
++            m_operating = senses.operating;
++            m_plan.clear();
++            m_next = 0;
++            m_good.clear();
++            m_chain = senses.chain;
++            m_actions = 0;
++            m_taken = false;
++            m_care.clear();
++            m_focus = 0;
++            m_dosed = 0.0f;
++        }
++        if (!senses.paused) {
++            m_pausedFor = 0;
++        } else if (!m_pausing) {
++            // The other player's pause: a click there would open its pages (CONFIG), which + does not close.
++            WaitForThem();
++            return m_plan[m_next++];
++        }
++        if (m_operating && senses.chain > m_chain) {
++            Remember();
++            m_worked = true;
++        }
++        m_chain = senses.chain;
++        if (m_treating && m_next > 0 && m_next < m_plan.size() && !m_taken) Follow(senses);
++        if (m_next == m_plan.size()) {
++            m_plan.clear();
++            m_next = 0;
++            m_pausing = false;
++            if (!m_taken) m_treating = false;
++            if (m_operating && m_taken) {
++                m_taken = false;
++                if (senses.tool == static_cast<uint32_t>(m_action.tool) + 1) {
++                    ++m_actions;
++                    m_doing = m_asked;
++                    Perform(m_action);
++                } else {
++                    Rest(1);
++                }
++            } else if (senses.textWaiting) {
++                Press("A", 4);
++                Rest(8);
++            } else if (m_operating) {
++                Operate(senses);
++            } else {
++                Browse();
++            }
++        }
++        return m_plan[m_next++];
++    }
++
++    // The action it is on, for the log.
++    const std::string& Doing() const { return m_doing; }
++
++private:
++    static constexpr float kPi = 3.14159265f;
++    // Where the patient is on the picture, clear of the tool menu and the bars.
++    static constexpr float kLeft = 170.0f, kRight = 560.0f, kTop = 110.0f, kBottom = 400.0f;
++    // As fast as a quick hand: across the picture in about a third of a second.
++    static constexpr float kPixelsPerFrame = 28.0f;
++    // Of each hundred actions, how many are anything at all, as a player who gets it wrong.
++    static constexpr int kGuesses = 6;
++
++    // The last ones are done around the middle of a wound; the others start at a place.
++    enum class Gesture {
++        Tap, Hold, Scribble, Cut, Circle, Grab, Scan, Inject, Star, Push, Count,
++        Rub, Stitch, Slit, Ring, Suck, ToTray, Membrane, Along, Pull, Close, Dose, Fit, Turn
++    };
++    struct Step {
++        int tool = kGel;
++        Gesture gesture = Gesture::Tap;
++    };
++    // How a wound's care goes.
++    struct Care {
++        size_t step = 0;
++        int misses = 0;  // of this step
++        int tries = 0;
++    };
++    struct Action {
++        int tool = kGel;
++        Gesture gesture = Gesture::Tap;
++        float x = 0.0f, y = 0.0f;
++        float angle = 0.0f;
++        float length = 0.0f;
++    };
++
++    uint64_t Next() {  // splitmix64
++        uint64_t z = (m_random += 0x9E3779B97F4A7C15ull);
++        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
++        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
++        return z ^ (z >> 31);
++    }
++    int Pick(int count) { return static_cast<int>(Next() % static_cast<uint64_t>(count)); }
++    bool Chance(int percent) { return Pick(100) < percent; }
++    float Between(float least, float most) { return least + (most - least) * (Pick(10001) / 10000.0f); }
++
++    void Add(const std::string& keys, float stickX = 0.0f, float stickY = 0.0f) {
++        m_plan.push_back({m_x, m_y, keys, stickX, stickY});
++    }
++    void Rest(int frames) { for (int i = 0; i < frames; ++i) Add(""); }
++    void Press(const std::string& keys, int frames) { for (int i = 0; i < frames; ++i) Add(keys); }
++    void Move(float x, float y, const std::string& keys = "", float speed = kPixelsPerFrame) {
++        x = std::clamp(x, 2.0f, 637.0f);
++        y = std::clamp(y, 2.0f, 477.0f);
++        const float fromX = m_x, fromY = m_y;
++        const int frames = std::max(1, static_cast<int>(std::ceil(std::hypot(x - fromX, y - fromY) / speed)));
++        for (int i = 1; i <= frames; ++i) {
++            m_x = fromX + (x - fromX) * i / frames;
++            m_y = fromY + (y - fromY) * i / frames;
++            Add(keys);
++        }
++    }
++
++    // At rest while the pause menu is open; if it stays open, back out of it with B and +, in turns.
++    void WaitForThem() {
++        constexpr int kPatience = 150, kBetween = 60;
++        const int late = m_pausedFor++ - kPatience;
++        if (m_pausedFor == 1 && m_next > 0) {  // whatever it was doing is left
++            m_x = m_plan[m_next - 1].x;
++            m_y = m_plan[m_next - 1].y;
++        }
++        m_plan.clear();
++        m_next = 0;
++        m_taken = m_treating = false;
++        const bool press = late >= 0 && late % kBetween < 4;
++        Add(!press ? "" : late / kBetween % 2 == 0 ? "B" : "+");
++    }
++
++    void Browse() {
++        if (Chance(60)) Move(Between(60, 580), Between(60, 430));
++        Press(Chance(88) ? "A" : "B", 4);
++        Rest(20 + Pick(40));
++    }
++
++    void Operate(const Senses& senses) {
++        // The pause menu opens and closes again, now and then.
++        if (Chance(1)) {
++            m_pausing = true;
++            Press("+", 4);
++            Rest(60);
++            Press("+", 4);
++            Rest(40);
++            return;
++        }
++        // Low vitals: the syringe, held on the patient, brings them up. Less often if the last dose did
++        // not: while the patient bleeds they have a ceiling.
++        if (senses.vitals < 45.0f && !senses.locked[kSyringe] && Chance(senses.vitals > m_dosed + 3.0f ? 60 : 12)) {
++            m_dosed = senses.vitals;
++            Do({kSyringe, Gesture::Inject, 320.0f, 240.0f});
++            return;
++        }
++        if (Chance(kGuesses) || !(Finish(senses) || Open(senses) || Heal(senses) || Sew(senses))) Guess(senses);
++    }
++
++    // The incision, point by point: gel where there is none, then the cut, from its first point to its
++    // last without a stop. True if there is one to work on.
++    bool Open(const Senses& senses) {
++        const auto& points = senses.incision;
++        if (senses.closing) return false;
++        const bool cut = std::all_of(points.begin(), points.end(), [](const IncisionPoint& p) { return p.cut; });
++        if (points.size() < 2 || cut) return false;
++        const bool gel = std::all_of(points.begin(), points.end(), [](const IncisionPoint& p) { return p.gel; });
++        const int tool = gel ? kScalpel : kGel;
++        if (senses.locked[tool]) return false;
++        m_path.clear();
++        for (const IncisionPoint& p : points) if (gel || !p.gel) m_path.push_back({p.x, p.y});
++        Do({tool, gel ? Gesture::Along : Gesture::Rub, m_path.front().first, m_path.front().second, 0.0f, 40.0f});
++        return true;
++    }
++
++    // The end of an operation. The incision is sutured as a laceration, disinfected point by point and
++    // bandaged from one end to the other; the bandage waits at the left of the screen.
++    bool Finish(const Senses& senses) {
++        if (!senses.closing || senses.incision.size() < 2) return false;
++        m_path.clear();
++        for (const IncisionPoint& p : senses.incision) if (!p.gel) m_path.push_back({p.x, p.y});
++        if (!m_path.empty()) {
++            if (senses.locked[kGel]) return false;
++            Do({kGel, Gesture::Rub, m_path.front().first, m_path.front().second});
++            return true;
++        }
++        const IncisionPoint &from = senses.incision.front(), &to = senses.incision.back();
++        m_asked = m_doing = "bandage";
++        Move(Between(45, 90), Between(170, 260));
++        Press("A", 6);
++        Rest(20);
++        Move(from.x, from.y);
++        Press("A", 6);
++        Move(to.x, to.y, "A", 4);
++        Press("A", 6);
++        Rest(30);
++        return true;
++    }
++    bool Sew(const Senses& senses) {
++        if (senses.closing || senses.incision.size() < 2 || senses.locked[kSutures]) return false;
++        const IncisionPoint &from = senses.incision.front(), &to = senses.incision.back();
++        m_path.assign({{from.x, from.y}, {to.x, to.y}});
++        Do({kSutures, Gesture::Stitch, from.x, from.y});
++        return true;
++    }
++
++    // While a wound is treated: the laser goes with one that moves, and nothing is held on one that is
++    // gone or drained.
++    void Follow(const Senses& senses) {
++        const auto wound = std::find_if(senses.wounds.begin(), senses.wounds.end(),
++                                        [&](const Wound& w) { return w.id == m_focus; });
++        const bool gone = wound == senses.wounds.end();
++        if (gone || (m_action.gesture == Gesture::Suck && wound->step >= 0 && wound->step != 2)) {
++            m_x = m_plan[m_next - 1].x;
++            m_y = m_plan[m_next - 1].y;
++            m_plan.resize(m_next);
++            Rest(6);
++            m_treating = false;
++        } else if (m_action.gesture == Gesture::Hold && !m_plan[m_next].keys.empty()) {
++            m_x = m_plan[m_next].x = wound->x;
++            m_y = m_plan[m_next].y = wound->y;
++        }
++    }
++
++    // What the types of wounds need, step by step: what the assistant asks for in the operations' lines
++    // (operation/lang/eng/msg_ope.pak) with the tools the game's code for each type takes. For the ones not
++    // here any tool may do.
++    static const std::vector<Step>& Needs(uint32_t type) {
++        static const std::vector<Step> kUnderMembrane{{kGel, Gesture::Rub}};
++        static const std::map<uint32_t, std::vector<Step>> kNeeds{
++            {0x1B, {{kGel, Gesture::Rub}}},                                      // a scratch
++            {0x1D, {{kGel, Gesture::Rub}}},                                      // a burn, from the laser
++            {0x1E, {{kSutures, Gesture::Stitch}}},                               // a laceration
++            {0x1F, {{kForceps, Gesture::Close}, {kSutures, Gesture::Stitch}}},   // too wide: closed, then sutured
++            {0x20, {{kSyringe, Gesture::Dose}}},                                 // an inflammation
++            {kTumor, {{kUltrasound, Gesture::Scan}, {kScalpel, Gesture::Slit}, {kDrain, Gesture::Suck},
++                      {kScalpel, Gesture::Ring}, {kForceps, Gesture::ToTray}}},  // the Powell Procedure
++            {0x23, {{kDrain, Gesture::Suck}}},                                   // a blood pool
++            {0x25, {{kForceps, Gesture::Pull}}},                                 // glass, out the way it went in
++            {0x26, {{kForceps, Gesture::Pull}}},
++            {0x28, {{kSyringe, Gesture::Dose}, {kScalpel, Gesture::Ring}, {kForceps, Gesture::ToTray},
++                    {kDrain, Gesture::Suck}, {kForceps, Gesture::Close}, {kSutures, Gesture::Stitch}}},  // an aneurysm
++            {0x2E, {{kSutures, Gesture::Stitch}}},                               // the incision, to be closed
++            {0x32, {{kGel, Gesture::Rub}}},                                      // where a tumor was, with its membrane
++            {0x34, {{kDrain, Gesture::Suck}, {kScalpel, Gesture::Slit}, {kForceps, Gesture::ToTray}}},
++            {0x36, {{kLaser, Gesture::Hold}}},
++            {0x3F, {{kLaser, Gesture::Hold}}},                                   // a small tumor
++            {0x5F, {{kLaser, Gesture::Hold}}},                                   // Cheir
++            {0x60, {{kSyringe, Gesture::Dose}, {kScalpel, Gesture::Slit}, {kForceps, Gesture::ToTray}}},  // Brachion
++            {0x61, {{kDrain, Gesture::Suck}, {kLaser, Gesture::Hold}}},          // Soma: its tissue, then its core
++            {0x64, {{kDrain, Gesture::Suck}}},                                   // pus
++            {0x67, kUnderMembrane}, {0x68, kUnderMembrane}, {0x8F, kUnderMembrane}, {0x93, kUnderMembrane},
++            {0x94, kUnderMembrane}, {0x95, kUnderMembrane}, {0xB7, kUnderMembrane}, {0xB8, kUnderMembrane},
++            {0xB9, kUnderMembrane},                                              // gunshot wounds
++            {0x6A, {{kScalpel, Gesture::Slit}, {kForceps, Gesture::Pull}}},      // a rifle round, in two halves
++            {0x6C, {{kForceps, Gesture::Pull}, {kScalpel, Gesture::Slit}}},      // a shotgun pellet
++            {0x6E, {{kUltrasound, Gesture::Scan}, {kScalpel, Gesture::Slit}, {kDrain, Gesture::Suck},
++                    {kSutures, Gesture::Stitch}}},                               // blood under the skin
++            {0x75, {{kUltrasound, Gesture::Scan}, {kScalpel, Gesture::Slit}, {kSyringe, Gesture::Dose}}},  // Onyx
++            {0x7F, {{kGel, Gesture::Rub}}},                                      // a hemorrhage
++            {0x81, {{kSyringe, Gesture::Dose}, {kScalpel, Gesture::Ring}, {kForceps, Gesture::ToTray},
++                    {kDrain, Gesture::Suck}, {kGel, Gesture::Rub}}},             // a severe burn
++            {0x86, {{kSyringe, Gesture::Dose}}},
++            {0x90, {{kSyringe, Gesture::Dose}, {kScalpel, Gesture::Ring}, {kForceps, Gesture::ToTray},
++                    {kDrain, Gesture::Suck}, {kForceps, Gesture::Membrane}, {kSutures, Gesture::Stitch}}},
++            {kBentBone, {{kForceps, Gesture::Turn}}},                            // where the arrows on the screen point
++            {kBone, {{kForceps, Gesture::Pull}, {kForceps, Gesture::Fit}, {kGel, Gesture::Rub}}},
++            {0xA2, {{kDrain, Gesture::Suck}, {kGel, Gesture::Rub}}},             // an injury to seal
++            {0xBA, {{kDrain, Gesture::Suck}, {kScalpel, Gesture::Ring}, {kForceps, Gesture::ToTray}}},  // a fever tumor
++        };
++        // The gel on the skin, what a dose leaves and the like come from the player, not from the script.
++        static const std::vector<uint32_t> kNotWounds{0x33, 0x84};
++        static const std::vector<Step> kNothing;
++        static const std::vector<Step> kAnything{
++            {kUltrasound, Gesture::Scan}, {kLaser, Gesture::Hold},  {kDrain, Gesture::Suck},
++            {kScalpel, Gesture::Slit},    {kForceps, Gesture::ToTray}, {kSutures, Gesture::Stitch},
++            {kGel, Gesture::Rub},         {kSyringe, Gesture::Dose}};
++        if (std::find(kNotWounds.begin(), kNotWounds.end(), type) != kNotWounds.end()) return kNothing;
++        const auto known = kNeeds.find(type);
++        return known != kNeeds.end() ? known->second : kAnything;
++    }
++
++    static bool Near(const Wound& wound, float x, float y) { return std::hypot(x - wound.x, y - wound.y) < 60.0f; }
++    static bool Any(const Senses& senses, const Wound& at, std::initializer_list<uint32_t> types) {
++        return std::any_of(senses.wounds.begin(), senses.wounds.end(), [&](const Wound& other) {
++            return std::find(types.begin(), types.end(), other.type) != types.end() && Near(at, other.x, other.y);
++        });
++    }
++
++    // Blood or pus over a wound that can be drained first: under it the game takes neither the sutures nor
++    // most of the rest.
++    bool Covered(const Senses& senses, const Wound& at) {
++        constexpr int kMostTries = 4;
++        const auto drained = [](const Wound& wound) { return wound.type == 0x23 || wound.type == 0x64; };
++        if (senses.locked[kDrain] || drained(at)) return false;
++        return std::any_of(senses.wounds.begin(), senses.wounds.end(), [&](const Wound& pool) {
++            if (!drained(pool) || !pool.ready || m_care[pool.id].tries >= kMostTries) return false;
++            const float dx = at.toX - at.fromX, dy = at.toY - at.fromY, all = std::max(1.0f, dx * dx + dy * dy);
++            const float part = std::clamp(((pool.x - at.fromX) * dx + (pool.y - at.fromY) * dy) / all, 0.0f, 1.0f);
++            return std::hypot(pool.x - at.fromX - dx * part, pool.y - at.fromY - dy * part) < 42.0f;
++        });
++    }
++
++    // The step a wound is at: the game's own when it keeps one, or how its care went so far.
++    size_t At(const Wound& wound, const std::vector<Step>& needs) {
++        const Care& care = m_care[wound.id];
++        // A hidden tumor: the ultrasound shows its shadow and the scalpel opens it; again if it was lost.
++        if (wound.type == kTumor && wound.step == 0) return static_cast<size_t>(care.tries % 2);
++        return wound.step >= 0 ? static_cast<size_t>(wound.step) : care.step % needs.size();
++    }
++
++    // The next step of a wound: one until it is healed, unless it does not work. False if there is none.
++    bool Heal(const Senses& senses) {
++        constexpr int kMisses = 2;
++        if (m_care.contains(m_focus)) {  // how the last one went
++            Care& care = m_care[m_focus];
++            ++care.tries;
++            if (m_worked || ++care.misses >= kMisses) {
++                ++care.step;
++                care.misses = 0;
++            }
++        }
++        m_worked = false;
++        // The synthetic membrane covers one wound, clear of blood and of its tumor.
++        const Wound* under = nullptr;
++        if (senses.membrane) {
++            for (const Wound& wound : senses.wounds) {
++                if (wound.type == senses.membraneFor && Near(wound, senses.membraneX, senses.membraneY)) under = &wound;
++            }
++            for (const Wound& wound : senses.wounds) {
++                if (under != nullptr || senses.locked[kForceps]) break;
++                if (wound.type != senses.membraneFor || Any(senses, wound, {0x23, 0x64, kTumor, 0xBA})) continue;
++                m_focus = 0;
++                m_path.assign({{senses.membraneX, senses.membraneY}});
++                Do({kForceps, Gesture::Membrane, wound.x, wound.y});
++                return true;
++            }
++        }
++        const Wound* next = nullptr;
++        int nextTries = 0;
++        for (const Wound& wound : senses.wounds) {
++            const std::vector<Step>& needs = Needs(wound.type);
++            const bool can = std::any_of(needs.begin(), needs.end(), [&](const Step& s) { return !senses.locked[s.tool]; });
++            if (!wound.ready || !can) continue;
++            // Those a membrane has to cover first.
++            const bool covered = wound.type == 0x32 || (needs.size() == 1 && needs[0].tool == kGel && IsGunshot(wound.type));
++            if (covered && under != &wound) continue;
++            if (Covered(senses, wound)) continue;
++            const int most = 2 * kMisses * static_cast<int>(needs.size());
++            // The one at hand comes first until every step was tried twice; then, the least tried. One
++            // whose step waits for a tool the script has not given yet is left for later.
++            const int tries = m_care[wound.id].tries / most * 2 + (wound.id == m_focus || under == &wound ? 0 : 1) +
++                              (senses.locked[needs[At(wound, needs)].tool] ? 1000 : 0);
++            if (next == nullptr || tries < nextTries) {
++                next = &wound;
++                nextTries = tries;
++            }
++        }
++        if (next == nullptr) {
++            m_focus = 0;
++            return false;
++        }
++        m_focus = next->id;
++        Care& care = m_care[next->id];
++        const std::vector<Step>& needs = Needs(next->type);
++        size_t at = At(*next, needs);
++        if (senses.locked[needs[at].tool]) {
++            if (next->step >= 0) return false;  // the game says which one it is: it will let them
++            while (senses.locked[needs[care.step % needs.size()].tool]) ++care.step;
++            at = care.step % needs.size();
++        }
++        const Step& step = needs[at];
++        // Not twice at the very same place.
++        const float off = care.misses > 0 || care.tries > static_cast<int>(needs.size()) ? 10.0f : 0.0f;
++        const float offX = Between(-off, off), offY = Between(-off, off);
++        const float x = next->x + offX, y = next->y + offY;
++        const float outX = next->fromX - next->x, outY = next->fromY - next->y;  // toward its outer end
++        Action action{step.tool, step.gesture, x, y};
++        switch (step.gesture) {
++        case Gesture::Pull:  // held near its outer end and pulled along it
++            m_path.assign({{next->x + outX * 0.55f + offX * 0.5f, next->y + outY * 0.55f + offY * 0.5f},
++                           {next->x + outX * 3, next->y + outY * 3}});
++            break;
++        case Gesture::Close: {  // from one side to the other
++            const float far = std::max(1.0f, std::hypot(outX, outY)), acrossX = -outY / far * 24, acrossY = outX / far * 24;
++            m_path.assign({{x + acrossX, y + acrossY}, {x - acrossX, y - acrossY}});
++            break;
++        }
++        case Gesture::Turn:
++            m_path.assign({{next->fromX, next->fromY}, {next->toX, next->toY}});
++            break;
++        case Gesture::Stitch: case Gesture::Slit:
++            m_path.assign({{next->fromX + offX, next->fromY + offY}, {next->toX + offX, next->toY + offY}});
++            break;
++        case Gesture::Fit:  // the hand turns the piece: which way is learned from what works
++            action.angle = next->angle * (care.tries / 2 % 2 == 0 ? 1.0f : -1.0f);
++            break;
++        case Gesture::Dose:  // the operation's medicine; with more than one, each in its turn
++            action.length = senses.medicines > 0 ? static_cast<float>(1 + care.tries / 2 % senses.medicines) : 0.0f;
++            break;
++        default:
++            m_path.assign({{x, y}});
++        }
++        Do(action);
++        m_treating = true;
++        return true;
++    }
++
++    static bool IsGunshot(uint32_t type) {
++        return type == 0x67 || type == 0x68 || type == 0x8F || (type >= 0x93 && type <= 0x95) ||
++               (type >= 0xB7 && type <= 0xB9);
++    }
++
++    void Do(const Action& action) {
++        static constexpr const char* kNames[kTools] = {"gel", "syringe", "sutures", "drain", "laser", "ultrasound",
++                                                       "scalpel", "forceps"};
++        m_asked = std::string(kNames[action.tool]) + " " + std::to_string(static_cast<int>(action.gesture)) + " at " +
++                    std::to_string(static_cast<int>(action.x)) + " " + std::to_string(static_cast<int>(action.y));
++        m_action = action;
++        m_taken = true;
++        Take(action.tool);
++    }
++
++    // Any tool the script lets them use, anywhere, or again near what went well.
++    void Guess(const Senses& senses) {
++        if (std::all_of(senses.locked.begin(), senses.locked.end(), [](bool locked) { return locked; })) {
++            Rest(10);
++            return;
++        }
++        Action action;
++        if (!m_good.empty() && Chance(65)) {
++            action = m_good[static_cast<size_t>(Pick(static_cast<int>(m_good.size())))];
++            action.x = std::clamp(action.x + Between(-35, 35), kLeft, kRight);
++            action.y = std::clamp(action.y + Between(-35, 35), kTop, kBottom);
++            // What comes next is often at the same place with another tool: gel, then the scalpel.
++            if (Chance(50)) {
++                action.tool = Pick(kTools);
++                action.gesture = Usual(action.tool);
++                if (Chance(50)) action.angle = Between(0, 2 * kPi);
++            }
++        } else {
++            action.tool = Pick(kTools);
++            // Mostly what the tool is for; the rest is what a player who gets it wrong would do.
++            action.gesture = Chance(85) ? Usual(action.tool) : static_cast<Gesture>(Pick(static_cast<int>(Gesture::Count)));
++            action.x = Between(kLeft, kRight);
++            action.y = Between(kTop, kBottom);
++            action.angle = Between(0, 2 * kPi);
++            action.length = Between(40, 170);
++        }
++        if (senses.locked[action.tool]) {
++            while (senses.locked[action.tool]) action.tool = (action.tool + 1) % kTools;
++            action.gesture = Usual(action.tool);
++        }
++        Do(action);
++    }
++
++    Gesture Usual(int tool) {
++        switch (tool) {
++        case kGel: return Chance(50) ? Gesture::Scribble : Gesture::Circle;
++        case kSyringe: return Gesture::Inject;
++        case kSutures: return Gesture::Scribble;
++        case kDrain: case kLaser: return Gesture::Hold;
++        case kUltrasound: return Gesture::Scan;
++        case kScalpel: return Chance(60) ? Gesture::Cut : Gesture::Circle;
++        default: return Gesture::Grab;
++        }
++    }
++
++    void Take(int tool) {
++        const float angle = tool * kPi / 4;
++        for (int i = 0; i < 10; ++i) Add("", std::sin(angle), std::cos(angle));
++        Rest(6);
++    }
++
++    void Perform(const Action& a) {
++        const float dx = std::cos(a.angle), dy = std::sin(a.angle);
++        const float endX = a.x + dx * a.length, endY = a.y + dy * a.length;
++        switch (a.gesture) {
++        case Gesture::Tap:
++            Move(a.x, a.y);
++            for (int i = 0; i < 4; ++i) { Press("A", 4); Rest(6); }
++            break;
++        case Gesture::Hold:
++            Move(a.x, a.y);
++            Press("A", 100);
++            break;
++        case Gesture::Scribble:  // gel, sutures: a zigzag along a line
++            Move(a.x, a.y);
++            for (int i = 0; i <= 12; ++i) {
++                const float side = i % 2 == 0 ? 14.0f : -14.0f, part = a.length * i / 12;
++                Move(a.x + dx * part - dy * side, a.y + dy * part + dx * side, "A", 9);
++            }
++            break;
++        case Gesture::Cut:
++            Move(a.x, a.y);
++            Move(endX, endY, "A", 4);
++            break;
++        case Gesture::Circle:
++            for (int i = 0; i <= 70; ++i) {
++                const float turn = a.angle + 2 * kPi * i / 64, radius = a.length / 5;
++                Move(a.x + radius * std::cos(turn), a.y + radius * std::sin(turn), i == 0 ? "" : "A");
++            }
++            break;
++        case Gesture::Grab:  // the forceps: out, and to the tray or to another place
++            Move(a.x, a.y);
++            Press("AB", 20);
++            if (Chance(60)) Move(565, 215, "AB", 6);
++            else Move(endX, endY, "AB", 5);
++            Press("AB", 15);
++            break;
++        case Gesture::Scan:
++            Move(a.x, a.y);
++            Press("B", 8);
++            Rest(30);
++            break;
++        case Gesture::Inject:  // filled at the vial, then held on the patient
++            Move(430, 335);
++            Press("A", 70);
++            Rest(20);
++            Move(a.x, a.y);
++            Press("A", 80);
++            break;
++        case Gesture::Star:  // the Healing Touch
++            for (int i = 0; i <= 5; ++i) {
++                const float point = -kPi / 2 + 4 * kPi * i / 5;
++                Move(320 + 110 * std::cos(point), 240 + 110 * std::sin(point), i == 0 ? "" : "ZB", 14);
++            }
++            break;
++        case Gesture::Push:  // the defibrillator: both controllers toward the screen and back, and its shock
++            Move(a.x, a.y);
++            Press("P", 6);
++            Press("p", 6);
++            Rest(30 + Pick(40));
++            Press("ZB", 6);
++            break;
++        case Gesture::Rub:  // gel, over every place of the path
++            for (const auto& [x, y] : m_path) {
++                Move(x, y);
++                for (int i = 0; i <= 48; ++i) {
++                    const float turn = 2 * kPi * i / 12, radius = 4.0f + i * 0.35f;
++                    Move(x + radius * std::cos(turn), y + radius * std::sin(turn), "A", 14);
++                }
++            }
++            break;
++        case Gesture::Along:  // the scalpel, along the path and a bit past its ends
++            {
++                const auto [fromX, fromY] = m_path.front();
++                const auto [toX, toY] = m_path.back();
++                const float far = std::max(1.0f, std::hypot(toX - fromX, toY - fromY));
++                const float outX = (toX - fromX) / far * 6, outY = (toY - fromY) / far * 6;
++                Move(fromX - outX, fromY - outY);
++                Rest(4);
++                for (const auto& [x, y] : m_path) Move(x, y, "A", 2.5f);
++                Move(toX + outX, toY + outY, "A", 2.5f);
++            }
++            break;
++        // Sutures: a zigzag from one end of the wound to the other, turned as the wound is. The game wants
++        // more stitches and more thread for a longer one, 20 to 50 pixels to each side, and does not see
++        // strokes under 30.
++        case Gesture::Stitch:
++            {
++                const auto [fromX, fromY] = m_path.front();
++                const auto [toX, toY] = m_path.back();
++                const float far = std::max(1.0f, std::hypot(toX - fromX, toY - fromY));
++                const float alongX = (toX - fromX) / far, alongY = (toY - fromY) / far;
++                const int fifties = static_cast<int>(far / 50);
++                const int stitches = std::max(6, (static_cast<int>(3 * far / 50) - fifties) * 3 / 4);
++                const float thread = 0.8f * (5 * far - 150 * (fifties - 1)) / stitches, along = far / stitches;
++                const float side = std::clamp(std::sqrt(std::max(0.0f, thread * thread - along * along)) / 2, 28.0f, 42.0f);
++                Move(fromX - alongY * side, fromY + alongX * side);
++                for (int i = 0; i <= stitches; ++i) {
++                    const float across = i % 2 == 0 ? side : -side, part = far * i / stitches;
++                    Move(fromX + alongX * part - alongY * across, fromY + alongY * part + alongX * across, "A", 9);
++                }
++            }
++            break;
++        case Gesture::Slit:
++            Move(m_path.front().first, m_path.front().second);
++            Move(m_path.back().first, m_path.back().second, "A", 2);
++            break;
++        case Gesture::Ring:  // the scalpel, around a tumor
++            for (int i = 0; i <= 120; ++i) {
++                const float turn = -kPi / 2 + 2 * kPi * i / 108;
++                Move(a.x + 16 * std::cos(turn), a.y + 21 * std::sin(turn), i == 0 ? "" : "A");
++            }
++            break;
++        case Gesture::Suck:  // the drain
++            Move(a.x, a.y);
++            Press("AB", 170);
++            break;
++        case Gesture::ToTray:  // the forceps
++            Move(a.x, a.y);
++            Press("AB", 30);
++            Move(480, a.y, "AB", 3);
++            Move(570, 200, "AB", 3);
++            Press("AB", 50);
++            Rest(30);
++            break;
++        case Gesture::Membrane:  // the forceps, from where it waits
++            Move(m_path.front().first, m_path.front().second);
++            Rest(40);
++            Press("AB", 20);
++            Move(a.x, a.y, "AB", 4);
++            Press("AB", 30);
++            Rest(50);
++            break;
++        case Gesture::Turn:  // the forceps: a bone by its end, let go when it is in line
++            Move(m_path.front().first, m_path.front().second);
++            Rest(4);
++            Press("AB", 20);
++            Move(m_path.back().first, m_path.back().second, "AB", 1.5f);
++            Press("AB", 20);
++            Rest(30);
++            break;
++        case Gesture::Close:  // the forceps, one side of a wide wound brought to the other
++            Move(m_path.front().first, m_path.front().second);
++            Press("AB", 20);
++            Move(m_path.back().first, m_path.back().second, "AB", 2);
++            Press("AB", 15);
++            break;
++        case Gesture::Dose:  // the operation's own medicine, from its bottle, 60 pixels from one to the next
++            Move(430 - 60 * a.length, 345);
++            Press("A", 90);
++            Rest(10);
++            Move(a.x, a.y);
++            Press("A", 100);
++            break;
++        case Gesture::Fit:  // a piece of bone, from where it is shown to its place, turned in the hand
++            {
++                const auto turned = [](int tens) { return std::string(static_cast<size_t>(std::abs(tens)), tens < 0 ? 'T' : 't'); };
++                // The game turns it half as much again as the hand, which goes from one side to the other.
++                const int tens = static_cast<int>(std::lround(std::remainder(-a.angle, 2 * kPi) * 180 / kPi / 1.5f / 10));
++                const int before = -tens / 2, after = tens + before;
++                Move(70, 210, turned(before));
++                Press(turned(before), 30);
++                Press("AB" + turned(before), 20);
++                const int by = after > before ? 1 : -1;
++                for (int turn = before; turn != after; turn += by) Press("AB" + turned(turn), 4);
++                Move(a.x, a.y, "AB" + turned(after), 5);
++                Press("AB" + turned(after), 20);
++                Press(turned(after), 6);
++                Rest(20);
++            }
++            break;
++        case Gesture::Pull:  // the forceps, out along the way it went in, then to the tray
++            Move(m_path.front().first, m_path.front().second);
++            Press("AB", 20);
++            Move(m_path.back().first, m_path.back().second, "AB", 3);
++            Move(570, 200, "AB", 5);
++            Press("AB", 40);
++            Rest(30);
++            break;
++        case Gesture::Count:
++            break;
++        }
++        Rest(6);
++    }
++
++    void Remember() {
++        constexpr size_t kMost = 24;
++        if (m_actions == 0) return;
++        if (m_good.size() == kMost) m_good.erase(m_good.begin());
++        m_good.push_back(m_action);
++    }
++
++    uint64_t m_random;
++    std::vector<Controls> m_plan;
++    size_t m_next = 0;
++    float m_x = 320.0f, m_y = 240.0f;
++    bool m_operating = false;
++    bool m_pausing = false;  // the plan opens the pause menu and closes it
++    int m_pausedFor = 0;     // frames of the other player's pause
++    uint32_t m_chain = 0;
++    int m_actions = 0;
++    bool m_taken = false;  // the tool of m_action was asked for, and the gesture comes next
++    std::map<uint32_t, Care> m_care;           // by wound
++    uint32_t m_focus = 0;                      // the wound at hand
++    bool m_treating = false;                   // the plan is a step of that wound's care
++    bool m_worked = false;                     // the chain rose since the last step
++    std::vector<std::pair<float, float>> m_path;  // the places of the action, for those of more than one
++    Action m_action;
++    std::string m_asked, m_doing;
++    float m_dosed = 0.0f;  // the vitals at the last dose
++    std::vector<Action> m_good;
++};
++
++} // namespace TestBot
+diff --git a/runtime/include/bluetooth/test_bot_eyes.h b/runtime/include/bluetooth/test_bot_eyes.h
+new file mode 100644
+index 0000000..9d32657
+--- /dev/null
++++ b/runtime/include/bluetooth/test_bot_eyes.h
+@@ -0,0 +1,220 @@
++#pragma once
++
++// What the test bot (test_bot.h) sees of Trauma Center: New Blood, European disc (RK2P01). It only reads.
++//
++// The operation's manager is at 0x806030A0, 0 outside one. An operation is a script on the disc
++// (operation/data/OPE*.DAT): which wounds come out, where, and what has to happen before the next ones.
++// The game runs it; what it has put on the patient is the manager's list (+8), and what it lets the
++// player use is the tools' locks. So the bot sees what the script asks for now, bosses included.
++//   - A list keeps its first node at +4; a node, the next one at +0x10 and what it holds at +0x14.
++//   - A wound: +0 its flags (1 ready, 2 going away), +4 its type, +0x10 its body, +0x2C where the script
++//     put it (x, y on the 640x480 picture; +0x38 its angle, in radians from the vertical). The body
++//     keeps its class at +8 (whose +0x10 is the size of its data) and its data at +0x10, with where it is
++//     now for most types.
++//   - A cut (0x1E) keeps its two ends at +0x18 and +0x24 of its data; a scratch (0x1B) starts with 1 while
++//     a piece of bone is on it; a piece of bone (0xA0) has at +0x28 what was done with it, 0 at first, and
++//     at +0x68 its place; a tumor (0x21), its step at +0x3C.
++//   - A bone put out of line (0x9F) turns around the joint at its first three values, with its step at
++//     +0x68 (1 waits for the forceps), where to hold it at +0x38 and the way it has to point at +0x5C.
++//   - The open incision (0x2E), to be sutured, has its two ends at +0 and +0xC.
++//   - The sutured incision (0x31), which takes gel and the bandage, keeps the same points at +0x30.
++//   - The synthetic membrane (0xB4) keeps where it is on the screen, and at +0x4C the type it is for.
++//   - The incision (type 0x30) is a list of points in the 3D scene: flags 2 with gel and 4 cut.
++//   - A player's tools are 0x11E0 bytes from 0x8051E6B8: +4 a word for each tool, 0 when it can be used,
++//     and +0xA4 the one in the hand. They are numbered from 1, clockwise from the top of the menu.
++//   - 0x80518B78 is the scene's camera; the wounds' places are those of the one at 0x804F64E8, which
++//     looks straight at the picture.
++//
++// Lo que el bot de pruebas ve de la operación: las heridas que el guion del disco puso en el paciente, la
++// incisión y las herramientas que deja usar. Solo lee la memoria del juego.
++
++#include "bluetooth/test_bot.h"
++#include "memory.h"
++
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <cmath>
++#include <cstdint>
++
++namespace TestBotEyes {
++
++inline bool IsPointer(uint32_t at) {
++    return (at >= 0x80000000u && at < 0x817F0000u) || (at >= 0x90000000u && at < 0x93FF0000u);
++}
++inline float Float(uint32_t at) { return std::bit_cast<float>(Memory::Read32(at)); }
++
++// Calls see(what the node holds) for each node of a list.
++template <typename See>
++void ForEach(uint32_t list, See see) {
++    constexpr int kMost = 256;
++    uint32_t node = IsPointer(list) ? Memory::Read32(list + 4) : 0;
++    for (int i = 0; IsPointer(node) && i < kMost; ++i, node = Memory::Read32(node + 0x10u)) {
++        const uint32_t held = Memory::Read32(node + 0x14u);
++        if (IsPointer(held)) see(held);
++    }
++}
++
++struct Place {
++    float x = 0.0f, y = 0.0f;
++};
++
++// Where the camera at `camera` shows a point of the scene, on the 640x480 picture (GXProject).
++inline Place Project(uint32_t camera, float x, float y, float z) {
++    constexpr uint32_t kAspect = 0x80603134u, kFullPicture = 0x80603130u, kBand = 0x806010B8u;
++    std::array<float, 3> seen{};
++    for (uint32_t row = 0; row < 3; ++row) {
++        const uint32_t at = camera + row * 16;
++        seen[row] = Float(at) * x + Float(at + 4) * y + Float(at + 8) * z + Float(at + 12);
++    }
++    float fov = Float(camera + 0x4Cu), aspect = Float(kAspect);
++    const bool full = Memory::Read8(kFullPicture) != 0;
++    const float band = Float(kBand);  // the black bands of a 4:3 picture
++    if (!full) {
++        const float ratio = std::atan(240.0f / 9998.5f) / std::atan((240.0f - band) / 9998.5f);
++        fov *= ratio;
++        aspect /= ratio;
++    }
++    const float scale = 1.0f / std::tan(fov * 3.14159265f / 360.0f);
++    const float depth = seen[2] < -0.01f ? -seen[2] : 0.01f;
++    Place place{320.0f * (1.0f + seen[0] * scale / aspect / depth), 240.0f * (1.0f - seen[1] * scale / depth)};
++    if (!full) place.y = (place.y - 240.0f) * (2.0f * band + 480.0f) / 480.0f + 240.0f;
++    return place;
++}
++
++// Where a wound at (x, y) is on the picture now.
++inline Place OnPicture(float x, float y) {
++    constexpr uint32_t kScene = 0x80518B78u, kStraight = 0x804F64E8u;
++    const Place middle = Project(kStraight, 0.0f, 0.0f, 0.0f), one = Project(kStraight, 1.0f, 1.0f, 0.0f);
++    if (one.x == middle.x || one.y == middle.y) return {x, y};
++    return Project(kScene, (x - middle.x) / (one.x - middle.x), (y - middle.y) / (one.y - middle.y), 0.0f);
++}
++
++inline bool Inside(float x, float y) { return x > 20.0f && x < 620.0f && y > 20.0f && y < 460.0f; }
++
++inline void SeeIncision(uint32_t curve, TestBot::Senses& senses) {
++    constexpr uint32_t kScene = 0x80518B78u;
++    if (!IsPointer(curve)) return;
++    ForEach(Memory::Read32(curve), [&](uint32_t point) {
++        const Place place = Project(kScene, Float(point + 0xCu), Float(point + 0x10u), Float(point + 0x14u));
++        const uint32_t flags = Memory::Read32(point);
++        senses.incision.push_back({place.x, place.y, (flags & 2u) != 0, (flags & 4u) != 0});
++    });
++}
++
++inline void SeeWound(uint32_t wound, TestBot::Senses& senses) {
++    constexpr uint32_t kReady = 1, kLeaving = 2, kMostData = 0x100;
++    constexpr uint32_t kScratch = 0x1B, kCut = 0x1E, kMembrane = 0xB4, kSewn = 0x31, kOpen = 0x2E;
++    const uint32_t flags = Memory::Read32(wound);
++    const uint32_t body = Memory::Read32(wound + 0x10u);
++    if ((flags & kReady) == 0 || (flags & kLeaving) != 0 || !IsPointer(body)) return;
++    const uint32_t shape = Memory::Read32(body + 8), data = Memory::Read32(body + 0x10u);
++    if (!IsPointer(shape) || !IsPointer(data)) return;
++    TestBot::Wound seen;
++    seen.id = wound;
++    seen.type = Memory::Read32(wound + 4);
++    if (seen.type == TestBot::kIncision) {
++        SeeIncision(Memory::Read32(data + 0xCu), senses);
++        return;
++    }
++    if (seen.type == kSewn) {
++        senses.incision.clear();
++        senses.closing = true;
++        SeeIncision(Memory::Read32(data + 0x30u), senses);
++        return;
++    }
++    float x = Float(wound + 0x2Cu), y = Float(wound + 0x30u);
++    const uint32_t size = std::min(Memory::Read32(shape + 0x10u), kMostData);
++    if (size >= 8 && Inside(Float(data), Float(data + 4))) {  // where it is now, for those that move
++        x = Float(data);
++        y = Float(data + 4);
++    }
++    const uint32_t type = seen.type;  // of the ones with something of their own to look at
++    if (type == kMembrane) {
++        const bool out = Inside(Float(data), Float(data + 4));
++        senses.membrane = true;
++        senses.membraneX = out ? Float(data) : 70.0f;  // where it comes in
++        senses.membraneY = out ? Float(data + 4) : 202.0f;
++        senses.membraneFor = Memory::Read32(data + 0x4Cu);
++        return;
++    }
++    seen.ready = Inside(x, y);
++    if (type == kScratch && Memory::Read32(data) != 0) seen.ready = false;
++    if (type == TestBot::kTumor) {  // its step, 0..9: hidden, drained, cut around, on its way to the tray
++        constexpr std::array<int, 10> kSteps{-1, -1, 0, 2, 2, 2, 3, 4, 4, -1};
++        const uint32_t step = Memory::Read32(data + 0x3Cu);
++        seen.step = step < kSteps.size() ? kSteps[step] : -1;
++        seen.ready = seen.ready && seen.step >= 0;
++    }
++    if (type == TestBot::kBone) {  // stuck, shown beside the bone to be put back, or in its place
++        constexpr uint32_t kStraight = 0x804F64E8u;
++        const uint32_t step = Memory::Read32(data + 0x28u);
++        seen.step = step == 0 ? 0 : step == 5 ? 1 : step == 8 ? 2 : -1;
++        seen.ready = seen.step >= 0;
++        seen.angle = Float(data + 0xCu);
++        if (seen.step > 0) {
++            const Place home = Project(kStraight, Float(data + 0x68u), Float(data + 0x6Cu), Float(data + 0x70u));
++            x = home.x;
++            y = home.y;
++        }
++    }
++    Place straight{};
++    if (type == TestBot::kBentBone) {  // held by its end and turned until it points at its other half
++        constexpr uint32_t kStraight = 0x804F64E8u;
++        x = Float(data + 0x38u);
++        y = Float(data + 0x3Cu);
++        straight = Project(kStraight, Float(data) + 1.1f * Float(data + 0x5Cu), Float(data + 4) + 1.1f * Float(data + 0x60u), 0.0f);
++        seen.step = Memory::Read32(data + 0x68u) == 1 ? 0 : -1;
++        seen.ready = seen.step == 0;
++    }
++    const Place place = OnPicture(x, y);
++    seen.x = place.x;
++    seen.y = place.y;
++    constexpr float kHalf = 42.0f;
++    const float angle = Float(wound + 0x38u), acrossX = -std::sin(angle) * kHalf, acrossY = std::cos(angle) * kHalf;
++    Place from{x - acrossX, y - acrossY}, to{x + acrossX, y + acrossY};
++    if (type == kCut) {
++        from = {Float(data + 0x18u), Float(data + 0x1Cu)};
++        to = {Float(data + 0x24u), Float(data + 0x28u)};
++    }
++    if (type == TestBot::kBentBone) {
++        from = {x, y};
++        to = straight;
++    }
++    from = OnPicture(from.x, from.y);
++    to = OnPicture(to.x, to.y);
++    if (type == kOpen) {  // on the picture already
++        from = {Float(data), Float(data + 4)};
++        to = {Float(data + 0xCu), Float(data + 0x10u)};
++        seen.x = (from.x + to.x) / 2;
++        seen.y = (from.y + to.y) / 2;
++        seen.ready = Inside(from.x, from.y) && Inside(to.x, to.y);
++    }
++    seen.fromX = from.x;
++    seen.fromY = from.y;
++    seen.toX = to.x;
++    seen.toY = to.y;
++    senses.wounds.push_back(seen);
++}
++
++// The operation as player `player` has it. Nothing is seen outside of one.
++inline void SeeOperation(uint32_t player, TestBot::Senses& senses) {
++    constexpr uint32_t kManager = 0x806030A0u, kTools = 0x8051E6B8u, kPlayerSize = 0x11E0u;
++    const uint32_t manager = Memory::Read32(kManager);
++    const uint32_t tools = kTools + player * kPlayerSize;
++    senses.tool = Memory::Read32(tools + 0xA4u);
++    for (uint32_t tool = 0; tool < TestBot::kTools; ++tool) {
++        senses.locked[tool] = Memory::Read32(tools + 4 + (tool + 1) * 4) != 0;
++    }
++    // The bottles: the vitals' medicine at the right and the operation's to its left, listed by set.
++    constexpr uint32_t kBottles = 0x80520BE0u, kSets = 0x80484B50u, kMostSets = 16, kMostBottles = 5;
++    if (const uint32_t set = Memory::Read32(kBottles + 4); set < kMostSets) {
++        senses.medicines = static_cast<int>(std::min(Memory::Read32(kSets + set * 0x18u), kMostBottles));
++    }
++    if (!IsPointer(manager)) return;
++    const uint32_t wounds = Memory::Read32(manager + 8);
++    if (!IsPointer(wounds)) return;
++    ForEach(Memory::Read32(wounds), [&](uint32_t wound) { SeeWound(wound, senses); });
++}
++
++} // namespace TestBotEyes
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index ea0c989..b5a652c 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -6,6 +6,8 @@
+ #include "bluetooth/emulated_remote_host.h"
+ 
+ #include "bluetooth/emulated_remote.h"
++#include "bluetooth/test_bot.h"
++#include "bluetooth/test_bot_eyes.h"
+ #include "det_clock.h"
+ #include "guest_abi/guest_region.h"
+ #include "input_bindings.h"
+@@ -35,6 +37,7 @@
+ #include <vector>
+ #include <cstdio>
+ #include <cstdlib>
++#include <map>
+ 
+ namespace Bluetooth {
+ namespace {
+@@ -814,6 +817,30 @@ struct FrameControls {
+ };
+ FrameControls g_frame;
+ 
++// One player's controls for the frame, from a pointer on the 640x480 picture, the letters of what is held
++// (A B Z C +, P and p: both controllers speeding up toward the screen and stopping, trauma_center_push.h,
++// t and T: the remote turned 10 degrees in the hand for each, trauma_center_twist.h) and the Nunchuk's
++// stick.
++void SetFrameControls(int slot, float x, float y, const char* keys, float stickX, float stickY) {
++    EmulatedInput& input = g_frame.input[slot];
++    input = {};
++    input.pointerValid = true;
++    TraumaCenterMouse::AimAtPicture(x, y, input, slot);
++    input.stickX = stickX;
++    input.stickY = stickY;
++    for (const char* k = keys; *k; ++k) {
++        if (*k == 'A') input.buttons |= RemoteButton::kA;
++        if (*k == 'B') input.buttons |= RemoteButton::kB;
++        if (*k == '+') input.buttons |= RemoteButton::kPlus;
++        if (*k == 'Z') input.z = true;
++        if (*k == 't') input.twistDegrees += 10.0f;  // each one, the hand turned a bit more
++        if (*k == 'T') input.twistDegrees -= 10.0f;
++        if (*k == 'C') input.c = true;
++        if (*k == 'P') input.pushG = -TraumaCenterPush::kPushG, input.nearer = 0.5f;
++        if (*k == 'p') input.pushG = TraumaCenterPush::kPushG, input.nearer = 1.0f;
++    }
++}
++
+ // Diagnostics: controls by retrace (NB_DET_SCRIPT names the file), each line
+ // "from to slot x y KEYS stickX stickY"; whatever no line covers is a remote at rest.
+ bool ScriptedFrame(uint32_t retrace) {
+@@ -832,19 +859,112 @@ bool ScriptedFrame(uint32_t retrace) {
+     g_frame.input = {};
+     for (const Line& l : s_lines) {
+         if (retrace < l.from || retrace >= l.to || l.slot < 0 || l.slot > 1) continue;
+-        EmulatedInput& input = g_frame.input[l.slot];
+-        input = {};
+-        input.pointerValid = true;
+-        TraumaCenterMouse::AimAtPicture(l.x, l.y, input, l.slot);
+-        input.stickX = l.sx; input.stickY = l.sy;
+-        for (const char* k = l.keys; *k; ++k) {
+-            if (*k == 'A') input.buttons |= RemoteButton::kA;
+-            if (*k == 'B') input.buttons |= RemoteButton::kB;
+-            if (*k == '+') input.buttons |= RemoteButton::kPlus;
+-            if (*k == 'Z') input.z = true;
+-            if (*k == 'C') input.c = true;
++        SetFrameControls(l.slot, l.x, l.y, l.keys, l.sx, l.sy);
++    }
++    return true;
++}
++
++// What the test bot sees of New Blood. It only reads: the names of the tasks that run (three lists, as
++// the game's own search 0x8016A7EC walks them), the text windows (new_blood_comfort.cpp) and the
++// operation's interface, itfOpeCalc's work area. What is on the patient is test_bot_eyes.h's.
++TestBot::Senses LookAtTheGame() {
++    constexpr uint32_t kTaskLists[] = {0x80603218u, 0x80603230u, 0x80603224u};
++    constexpr uint32_t kTaskWork = 0x38u, kTaskNext = 0x3Cu, kMostTasks = 256;
++    constexpr uint32_t kVitals = 0x5Cu, kChain = 0x1004u;
++    constexpr uint32_t kFirstWindow = 0x8051D884u, kWindowSize = 0x64u, kWindows = 32;
++    const auto isPointer = [](uint32_t at) { return at >= 0x80000000u && at < 0x817F0000u; };
++    const auto named = [](uint32_t task, const char* name) {
++        for (uint32_t i = 0;; ++i) {
++            if (Memory::Read8(task + i) != static_cast<uint8_t>(name[i])) return false;
++            if (name[i] == 0) return true;
++        }
++    };
++    TestBot::Senses senses;
++    uint32_t work = 0;
++    for (const uint32_t list : kTaskLists) {
++        uint32_t task = Memory::Read32(list);
++        for (uint32_t i = 0; isPointer(task) && i < kMostTasks; ++i, task = Memory::Read32(task + kTaskNext)) {
++            if (named(task, "itfToolPointerCalc")) senses.operating = true;
++            if (named(task, "PauseProc")) senses.paused = true;
++            if (named(task, "itfOpeCalc")) work = Memory::Read32(task + kTaskWork);
++        }
++    }
++    senses.operating = senses.operating && isPointer(work);
++    if (senses.operating) {
++        senses.vitals = TraumaCenterMouse::ReadGuestFloat(work + kVitals);
++        senses.chain = Memory::Read32(work + kChain);
++    }
++    for (uint32_t i = 0; i < kWindows; ++i) {
++        const uint32_t at = kFirstWindow + i * kWindowSize;
++        senses.textWaiting = senses.textWaiting || (Memory::Read32(at + 0x54u) != 0 && Memory::Read32(at + 8) == 3 &&
++                                                    Memory::Read32(at + 0x60u) == 1);
++    }
++    return senses;
++}
++
++// The test bot (bluetooth/test_bot.h) in both players' place: NB_BOT=<seed>. NB_BOT_RECORD=<file> keeps
++// what it did as an NB_DET_SCRIPT file, so a run that ended badly can be played again without the bot.
++// Each line lasts until the next one of that player, and is on disk before the game sees it.
++bool BotFrame(uint32_t retrace) {
++    static const char* const s_seed = std::getenv("NB_BOT");
++    if (s_seed == nullptr || !TraumaCenterDisc::NewBlood()) return false;
++    static const uint64_t s_number = std::strtoull(s_seed, nullptr, 10);
++    static std::array<TestBot::Bot, kEmulatedSlots> s_bots{TestBot::Bot(s_number), TestBot::Bot(~s_number)};
++    static const char* const s_recordPath = std::getenv("NB_BOT_RECORD");
++    static std::FILE* const s_record = s_recordPath != nullptr ? std::fopen(s_recordPath, "w") : nullptr;
++    static std::array<TestBot::Controls, kEmulatedSlots> s_last;
++    static bool s_first = true, s_operating = false;
++    static std::map<uint32_t, uint32_t> s_wounds;  // the type of each one there
++
++    std::array<TestBot::Senses, kEmulatedSlots> sights;
++    sights.fill(LookAtTheGame());
++    if (sights[0].operating) {
++        for (uint32_t slot = 0; slot < kEmulatedSlots; ++slot) TestBotEyes::SeeOperation(slot, sights[slot]);
++    }
++    const TestBot::Senses& senses = sights[0];
++    // The wounds that came out and the ones that are gone, to know how far an operation got.
++    std::map<uint32_t, uint32_t> wounds;
++    for (const TestBot::Wound& wound : senses.wounds) {
++        wounds[wound.id] = wound.type;
++        if (!s_wounds.contains(wound.id)) {
++            std::fprintf(stderr, "[bot] retrace=%u wound %08x type=%02x at %.0f %.0f ready=%d\n", retrace, wound.id,
++                         wound.type, wound.x, wound.y, wound.ready);
++        }
++    }
++    for (const auto& [id, type] : s_wounds) {
++        if (!wounds.contains(id)) std::fprintf(stderr, "[bot] retrace=%u gone %08x type=%02x\n", retrace, id, type);
++    }
++    s_wounds = std::move(wounds);
++    constexpr uint32_t kReportEvery = 600;
++    if (senses.operating != s_operating || retrace % kReportEvery == 0) {
++        s_operating = senses.operating;
++        std::fprintf(stderr, "[bot] retrace=%u operating=%d vitals=%.0f chain=%u tool=%u\n", retrace,
++                     senses.operating, senses.vitals, senses.chain, senses.tool);
++        std::fflush(stderr);
++    }
++    static bool s_paused = false;
++    if (senses.paused != s_paused) {
++        s_paused = senses.paused;
++        std::fprintf(stderr, "[bot] retrace=%u paused=%d\n", retrace, senses.paused);
++    }
++    g_frame.input = {};
++    for (size_t slot = 0; slot < kEmulatedSlots; ++slot) {
++        const TestBot::Controls now = s_bots[slot].Play(sights[slot]);
++        static std::array<std::string, kEmulatedSlots> s_doing;
++        if (senses.operating && s_doing[slot] != s_bots[slot].Doing()) {
++            s_doing[slot] = s_bots[slot].Doing();
++            std::fprintf(stderr, "[bot] retrace=%u player %zu: %s\n", retrace, slot + 1, s_doing[slot].c_str());
++        }
++        const char* const keys = now.keys.empty() ? "-" : now.keys.c_str();
++        if (s_record != nullptr && (s_first || !(now == s_last[slot]))) {
++            std::fprintf(s_record, "%u %u %zu %.9g %.9g %s %.9g %.9g\n", retrace, UINT32_MAX, slot, now.x, now.y, keys,
++                         now.stickX, now.stickY);
+         }
++        s_last[slot] = now;
++        SetFrameControls(static_cast<int>(slot), now.x, now.y, keys, now.stickX, now.stickY);
+     }
++    if (s_record != nullptr) std::fflush(s_record);
++    s_first = false;
+     return true;
+ }
+ 
+@@ -1003,7 +1123,7 @@ void SetControlMode(ControlMode mode) {
+ void LatchFrameInput(uint32_t retraceCount) {
+     static const bool s_two = TraumaCenterDisc::NewBlood();
+     g_frame.twoPlayers = s_two;
+-    if (ScriptedFrame(retraceCount)) return;
++    if (ScriptedFrame(retraceCount) || BotFrame(retraceCount)) return;
+     g_frame.input[kEmulatedSlot] = ReadControls();
+     g_frame.input[kSecondSlot] = ReadSecondPlayer(SecondPlayerGamepad());
+ }

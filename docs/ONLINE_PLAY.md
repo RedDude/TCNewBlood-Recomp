@@ -4,17 +4,17 @@
 
 ## Español
 
-**Todavía no hay juego en línea.** Lo que hay es su base: el modo determinista, apagado salvo que se
-pida con la variable de entorno `NB_DET`.
+**En pruebas:** dos copias ya juegan juntas por la red, pero solo se probó en una misma PC con una red
+simulada. No está en el launcher: se abre en el juego, con F10 > Online. **No hay rollback.**
 
-El plan es *lockstep*: cada PC corre el juego entero y solo se envían los controles de cada cuadro. Para
+Es *lockstep*: cada PC corre el juego entero y solo se envían los controles de cada cuadro. Para
 eso dos copias con los mismos controles deben quedar idénticas, así que en este modo
 (`patches/wiicompiled/deterministic-timing.patch`):
 
 - El reloj, los retrazos de video, el audio, las alarmas y el Bluetooth emulado siguen un tiempo
   virtual; el tiempo real solo marca el ritmo.
 - Los controles de los dos jugadores se leen una vez por cuadro (`Bluetooth::LatchFrameInput`). Ahí
-  entrarán los que lleguen por la red.
+  entran los que llegan por la red.
 - El audio se mezcla en el mismo hilo: el hilo aparte escribía en la memoria del juego en un momento
   que dependía de la PC.
 
@@ -22,28 +22,122 @@ En este modo no funcionan los Wii Remote reales ni el avance rápido.
 
 `tools/compare_deterministic_runs.py` corre dos copias y compara su memoria cada 60 retrazos.
 
+### El lobby (`patches/wiicompiled/online-lobby.patch`)
+
+1. El jugador 1 abre F10 > Online, pulsa **Create** y le pasa su dirección al otro. El puerto es el UDP 27500
+   si no se elige otro.
+2. El jugador 2 escribe esa dirección, pulsa **Join** y marca **Ready**.
+3. El jugador 1 elige la operación, la dificultad y el cirujano, y pulsa **Start**. El atraso sale del ping.
+
+- Los dos juegos se cierran y se vuelven a abrir en línea, con una carpeta de datos aparte (`UserData-Online`
+  en la versión portátil). Las partidas y los ajustes de cada uno no se tocan, y lo jugado en línea no se guarda.
+- El idioma, el modo de control y la forma de la imagen son los del jugador 1. Los mods de los dos se apagan.
+- Los dos necesitan el mismo `TraumaCenterNB.exe`: si no, el lobby lo dice y no deja empezar.
+- La pausa es de los dos: un clic del otro jugador en ese menú también cuenta.
+- F10 > Online > **Go back to my own game** vuelve al juego propio.
+
+`tools/play_lobby_here.py` hace todo eso con dos copias y un bot en cada una, y comprueba que los dos
+operen. Con `--whole-operation` juega hasta que termina la operación.
+
+### La red (`patches/wiicompiled/online-lockstep.patch`)
+
+El lobby pone estas variables; también se pueden usar a mano:
+
+```sh
+NB_DET=1 NB_NET=listen:7777 TraumaCenterNB.exe          # el jugador 1, que espera
+NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # el jugador 2, que entra
+```
+
+- Cada jugador usa el mouse y el teclado de su PC. Lo que hace se juega `NB_NET_DELAY` retrazos después
+  en las dos (4, unos 67 ms, si no se dice otra cosa; igual en las dos).
+- Va por UDP. Cada paquete repite todos los controles que la otra PC no confirmó, así que perder uno no
+  traba el juego por sí solo.
+- Las dos comparan su memoria sin parar, toda en cerca de un segundo. Si algo difiere, `log.txt` dice
+  `DESYNC` y el otro jugador queda quieto, igual que si se va.
+- Las dos copias necesitan **el mismo ejecutable, disco, partida guardada, mods y modo de control**.
+  El lobby los iguala, salvo el disco, que nada comprueba; a mano nada lo hace, y si difieren se ve como
+  `DESYNC`.
+- No hay cifrado ni servidor: por internet, el jugador 1 tiene que abrir el puerto UDP en su router.
+- El segundo jugador elige herramientas con el teclado (1 a 8, WASD); el clic en el anillo es solo del primero.
+
+`tools/play_online_here.py` juega con dos copias y un bot en cada una, con atraso, desorden y pérdida
+de paquetes, y compara su memoria.
+
+### Lo que falta para el rollback
+
+Los controles por la red, ya hechos, también le sirven. Falta guardar y restaurar el juego entero en
+cada cuadro: no solo su memoria (88 MB), también los hilos del juego, que son *fibers* de Windows con su
+propia pila, y el estado del runtime en C++. Y volver a jugar varios cuadros dentro de uno.
+
 El reloj virtual y la parte de audio vienen de
 [WarioRecomp](https://github.com/santiagovalencia109/Wario-Land-Shake-It-Native-PC) (GPL-3.0).
 
 ## English
 
-**There is no online play yet.** What exists is its base: the deterministic mode, off unless the
-`NB_DET` environment variable asks for it.
+**Being tested:** two copies already play together over the network, but only tried on one PC with a
+simulated network. It is not in the launcher: it opens in the game, with F10 > Online. **There is no rollback.**
 
-The plan is lockstep: each PC runs the whole game and only each frame's controls are sent. Two copies
+It is lockstep: each PC runs the whole game and only each frame's controls are sent. Two copies
 with the same controls must then stay identical, so in this mode
 (`patches/wiicompiled/deterministic-timing.patch`):
 
 - The clock, video retraces, audio, alarms and the emulated Bluetooth follow a virtual time; real time
   only sets the pace.
 - Both players' controls are read once per frame (`Bluetooth::LatchFrameInput`). That is where the ones
-  arriving from the network will go in.
+  arriving from the network go in.
 - Audio is mixed on the same thread: the separate one wrote to the game's memory at a moment that
   depended on the PC.
 
 Real Wii Remotes and fast-forward do not work in this mode.
 
 `tools/compare_deterministic_runs.py` runs two copies and compares their memory every 60 retraces.
+
+### The lobby (`patches/wiicompiled/online-lobby.patch`)
+
+1. Player 1 opens F10 > Online, presses **Create** and tells the other their address. The port is UDP 27500
+   unless another is chosen.
+2. Player 2 types that address, presses **Join** and ticks **Ready**.
+3. Player 1 chooses the operation, the difficulty and the surgeon, and presses **Start**. The delay comes from
+   the ping.
+
+- Both games close and open again online, with a data folder of their own (`UserData-Online` in the portable
+  version). Each player's saves and settings are not touched, and what is played online is not kept.
+- The language, the control mode and the picture's shape are player 1's. Both players' mods are off.
+- Both need the same `TraumaCenterNB.exe`: otherwise the lobby says so and does not let them start.
+- The pause is shared: a click from the other player in that menu counts too.
+- F10 > Online > **Go back to my own game** goes back to one's own game.
+
+`tools/play_lobby_here.py` does all of it with two copies and a bot in each, and checks that both operate.
+With `--whole-operation` it plays until the operation ends.
+
+### The network (`patches/wiicompiled/online-lockstep.patch`)
+
+The lobby sets these variables; they can also be used by hand:
+
+```sh
+NB_DET=1 NB_NET=listen:7777 TraumaCenterNB.exe          # player 1, who waits
+NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # player 2, who joins
+```
+
+- Each player uses the mouse and keyboard of their PC. What they do is played `NB_NET_DELAY` retraces
+  later on both (4, about 67 ms, unless told otherwise; the same on both).
+- It goes over UDP. Each packet repeats all the controls the other PC has not confirmed, so losing one
+  does not stop the game by itself.
+- Both compare their memory all the time, all of it in about a second. If anything differs, `log.txt`
+  says `DESYNC` and the other player stays at rest, the same as when they leave.
+- Both copies need **the same executable, disc, save file, mods and control mode**. The lobby makes them
+  equal, except the disc, which nothing checks; by hand nothing does, and a difference shows as `DESYNC`.
+- There is no encryption and no server: over the internet, player 1 has to open the UDP port on their router.
+- The second player picks tools with the keyboard (1 to 8, WASD); clicking the ring is only the first's.
+
+`tools/play_online_here.py` plays with two copies and a bot in each, with lag, reordering and lost
+packets, and compares their memory.
+
+### What rollback still needs
+
+The controls over the network, now done, serve it too. What is missing is saving and restoring the whole
+game every frame: not only its memory (88 MB), also the game's threads, which are Windows fibers with
+their own stacks, and the runtime's C++ state. And playing several frames again within one.
 
 The virtual clock and the audio part come from
 [WarioRecomp](https://github.com/santiagovalencia109/Wario-Land-Shake-It-Native-PC) (GPL-3.0).

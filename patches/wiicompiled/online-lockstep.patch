@@ -1,0 +1,506 @@
+diff --git a/runtime/include/bluetooth/netplay.h b/runtime/include/bluetooth/netplay.h
+new file mode 100644
+index 0000000..b0a52c5
+--- /dev/null
++++ b/runtime/include/bluetooth/netplay.h
+@@ -0,0 +1,29 @@
++#pragma once
++
++#include "bluetooth/emulated_remote.h"
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++
++// Two PCs, one operation: each runs the whole game in deterministic mode (det_clock.h, NB_DET) and only
++// the controls travel, over UDP. What a player does on one retrace is played NB_NET_DELAY retraces later
++// on both PCs, and a retrace waits until the other's controls for it are here (delay-based lockstep;
++// there is no rollback). A lost packet costs nothing by itself: every packet repeats all the controls
++// the other PC has not said it has.
++//
++// NB_NET=listen:<port> or listen:<address>:<port>   the first player, who waits for the second
++// NB_NET=<address>:<port>                           the second player, who joins
++// NB_NET_DELAY=<retraces>                           the same on both, 1 to 30 (4 if not given)
++namespace Netplay {
++
++// Whether NB_NET asks for it.
++bool Enabled();
++// The player at this PC: 0 the one who listens, 1 the one who joins.
++size_t LocalPlayer();
++// Once per retrace, in order, before the game runs: takes what this PC's player does now and answers what
++// both play on this retrace. Waits for the other PC. When the other is gone, or the two games are no
++// longer the same, says so in the log and from then on the other player is at rest.
++std::array<Bluetooth::EmulatedInput, 2> Exchange(uint32_t retrace, const Bluetooth::EmulatedInput& mine);
++
++} // namespace Netplay
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index f0dd9df..2775aa6 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -6,6 +6,7 @@
+ #include "bluetooth/emulated_remote_host.h"
+ 
+ #include "bluetooth/emulated_remote.h"
++#include "bluetooth/netplay.h"
+ #include "bluetooth/test_bot.h"
+ #include "bluetooth/test_bot_eyes.h"
+ #include "det_clock.h"
+@@ -618,7 +619,9 @@ float TwistKeys() {
+ } // namespace TraumaCenterMouse
+ 
+ 
+-EmulatedInput ReadControls() {
++// The controls of the player with the mouse and the keyboard: the first one, except online, where each
++// PC's player has them.
++EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+     if (InputBindings::InputBlocked()) {
+         // The settings overlay owns the controls: the remote is at rest.
+         return {};
+@@ -650,7 +653,7 @@ EmulatedInput ReadControls() {
+             float gameX = 0.0f;
+             float gameY = 0.0f;
+             // A pen is where the hand is, so there the game's own slide is right.
+-            if (TraumaCenterMouse::PointerLetGo(kEmulatedSlot, gameX, gameY) && !pen) {
++            if (TraumaCenterMouse::PointerLetGo(player, gameX, gameY) && !pen) {
+                 const TraumaCenterMouse::Picture picture = TraumaCenterMouse::PictureInWindow(width, height);
+                 x = picture.left + gameX / TraumaCenterMouse::kGameWidth * picture.width;
+                 y = picture.top + gameY / TraumaCenterMouse::kGameHeight * picture.height;
+@@ -688,7 +691,7 @@ EmulatedInput ReadControls() {
+                                           SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_SPACE]);
+             static TraumaCenterTwist::Twist s_twist;
+             input.twistDegrees = s_twist.Update(notches, TraumaCenterMouse::TwistKeys(), holding, NowUs());
+-            TraumaCenterMouse::AimAtPicture(gameX, gameY, input);
++            TraumaCenterMouse::AimAtPicture(gameX, gameY, input, player);
+             leftIsTool = TraumaCenterMouse::PushToolStick(left, onPicture, gameX, gameY, input);
+         }
+         if (left && !leftIsTool) input.buttons |= RemoteButton::kA;
+@@ -1117,6 +1120,15 @@ void SetControlMode(ControlMode mode) {
+ void LatchFrameInput(uint32_t retraceCount) {
+     static const bool s_two = TraumaCenterDisc::NewBlood();
+     g_frame.twoPlayers = s_two;
++    if (Netplay::Enabled()) {
++        // A script or the bot can be this PC's player too; only their controls go to the other PC.
++        const size_t player = Netplay::LocalPlayer();
++        if (!ScriptedFrame(retraceCount) && !BotFrame(retraceCount)) {
++            g_frame.input[player] = ReadControls(player);
++        }
++        g_frame.input = Netplay::Exchange(retraceCount, g_frame.input[player]);
++        return;
++    }
+     if (ScriptedFrame(retraceCount) || BotFrame(retraceCount)) return;
+     g_frame.input[kEmulatedSlot] = ReadControls();
+     g_frame.input[kSecondSlot] = ReadSecondPlayer(SecondPlayerGamepad());
+diff --git a/runtime/src/hle/bluetooth/netplay.cpp b/runtime/src/hle/bluetooth/netplay.cpp
+new file mode 100644
+index 0000000..c26f1e4
+--- /dev/null
++++ b/runtime/src/hle/bluetooth/netplay.cpp
+@@ -0,0 +1,408 @@
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#else
++#include <arpa/inet.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#endif
++
++#include "bluetooth/netplay.h"
++
++#include "bluetooth/emulated_remote_host.h"
++#include "det_clock.h"
++#include "memory.h"
++
++#include <SDL3/SDL_events.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cstddef>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++
++namespace Netplay {
++namespace {
++
++using Bluetooth::EmulatedInput;
++using Clock = std::chrono::steady_clock;
++
++#ifdef _WIN32
++using Socket = SOCKET;
++constexpr Socket kNoSocket = INVALID_SOCKET;
++#else
++using Socket = int;
++constexpr Socket kNoSocket = -1;
++#endif
++
++constexpr uint32_t kMagic = 0x4E42434Eu;
++constexpr uint32_t kVersion = 1;
++constexpr uint32_t kMostDelay = 30;
++// The two are never more than twice the delay apart, so a ring this long holds all that matters.
++constexpr uint32_t kRing = 128;
++constexpr uint32_t kMostEntries = 2 * kMostDelay + 2;
++constexpr auto kResendEvery = std::chrono::milliseconds(8);
++constexpr auto kWaitForTheOther = std::chrono::minutes(3); // for them to open the game
++constexpr auto kGone = std::chrono::seconds(10);           // once playing
++
++// Everything that travels is these two, little-endian as every PC and phone this runs on.
++struct Entry {
++    uint32_t memory; // fingerprint of a piece of the game's memory when these controls were read
++    uint16_t buttons;
++    uint8_t flags; // 1 pointerValid, 2 c, 4 z
++    uint8_t zero;
++    float pointerX, pointerY, stickX, stickY, pushG, nearer, twistDegrees;
++};
++struct Packet {
++    uint32_t magic, version;
++    uint8_t player, delay, controlMode, count;
++    uint32_t started; // the sender's first retrace
++    uint32_t needs;   // the first retrace whose controls the sender does not have
++    uint32_t first;   // the retrace entries[0] was read on; the rest follow
++    Entry entries[kMostEntries];
++};
++static_assert(sizeof(Entry) == 36 && offsetof(Packet, entries) == 24, "both PCs must agree on the layout");
++
++enum class State { NotStarted, Playing, Alone };
++
++State g_state = State::NotStarted;
++Socket g_socket = kNoSocket;
++sockaddr_in g_other{};
++bool g_otherKnown = false;
++uint32_t g_delay = 4;
++uint32_t g_started = 0;   // the first retrace of this copy
++uint32_t g_theirNeeds = 0;
++uint32_t g_have = 0;      // the first retrace whose controls from the other are missing
++uint32_t g_checked = 0;   // the first retrace whose memory was not compared yet
++std::array<Entry, kRing> g_mine{};
++std::array<Entry, kRing> g_theirs{};
++// How long this PC waited, for the log.
++double g_waitedMs = 0.0, g_longestMs = 0.0;
++uint32_t g_waits = 0;
++
++template <typename... Args> void Log(const char* format, Args... args) {
++    std::fprintf(stderr, format, args...);
++    std::fflush(stderr);
++}
++
++const char* Setting() {
++    static const char* const s_setting = std::getenv("NB_NET");
++    return s_setting;
++}
++
++Entry Pack(const EmulatedInput& input, uint32_t memory) {
++    const auto flags = static_cast<uint8_t>((input.pointerValid ? 1 : 0) | (input.c ? 2 : 0) | (input.z ? 4 : 0));
++    return {memory,       input.buttons, flags,       0,            input.pointerX,     input.pointerY,
++            input.stickX, input.stickY,  input.pushG, input.nearer, input.twistDegrees};
++}
++
++EmulatedInput Unpack(const Entry& entry) {
++    // Both PCs clean both players' controls the same way: a number that is not one never gets to the game.
++    const auto clean = [](float value, float most) {
++        uint32_t bits; // looked at as bits: with -ffast-math the compiler takes isfinite for true
++        std::memcpy(&bits, &value, sizeof(bits));
++        return (bits & 0x7F800000u) == 0x7F800000u ? 0.0f : std::clamp(value, -most, most);
++    };
++    EmulatedInput input;
++    input.buttons = entry.buttons;
++    input.pointerValid = (entry.flags & 1) != 0;
++    input.c = (entry.flags & 2) != 0;
++    input.z = (entry.flags & 4) != 0;
++    input.pointerX = clean(entry.pointerX, 16.0f);
++    input.pointerY = clean(entry.pointerY, 16.0f);
++    input.stickX = clean(entry.stickX, 1.0f);
++    input.stickY = clean(entry.stickY, 1.0f);
++    input.pushG = clean(entry.pushG, 16.0f);
++    input.nearer = clean(entry.nearer, 1.0f);
++    input.twistDegrees = clean(entry.twistDegrees, 360.0f);
++    return input;
++}
++
++// The fingerprint of one piece of the game's memory, the next one each retrace: all of it in about a
++// second, at a cost a frame does not notice. Both PCs look at the same piece on the same retrace.
++uint32_t MemoryPiece(uint32_t retrace) {
++    constexpr uint32_t kMem1 = 24u << 20, kMem2 = 64u << 20, kPiece = 1u << 20;
++    const uint32_t piece = retrace % ((kMem1 + kMem2) / kPiece) * kPiece;
++    const uint32_t address = piece < kMem1 ? 0x80000000u + piece : 0x90000000u + (piece - kMem1);
++    if (!Memory::Contains(address, kPiece)) {
++        return 0;
++    }
++    const uint8_t* bytes = Memory::GetPointer(address, kPiece);
++    uint64_t hash = 0x9E3779B97F4A7C15ull;
++    for (uint32_t i = 0; i < kPiece; i += 8) {
++        uint64_t word;
++        std::memcpy(&word, bytes + i, 8);
++        hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;
++        hash ^= hash >> 32;
++    }
++    return static_cast<uint32_t>(hash);
++}
++
++void PlayAlone(const char* why) {
++    Log("[net] %s: the other player is at rest from here on\n", why);
++    g_state = State::Alone;
++    if (g_socket != kNoSocket) {
++#ifdef _WIN32
++        closesocket(g_socket);
++#else
++        close(g_socket);
++#endif
++        g_socket = kNoSocket;
++    }
++}
++
++bool ReadAddress(const std::string& text, sockaddr_in& address) {
++    const size_t colon = text.rfind(':');
++    const std::string host = colon == std::string::npos ? "" : text.substr(0, colon);
++    const std::string port = colon == std::string::npos ? text : text.substr(colon + 1);
++    char* end = nullptr;
++    const unsigned long number = std::strtoul(port.c_str(), &end, 10);
++    if (port.empty() || *end != '\0' || number == 0 || number > 65535) {
++        return false;
++    }
++    address = {};
++    address.sin_family = AF_INET;
++    address.sin_port = htons(static_cast<uint16_t>(number));
++    address.sin_addr.s_addr = htonl(INADDR_ANY);
++    return host.empty() || inet_pton(AF_INET, host.c_str(), &address.sin_addr) == 1;
++}
++
++bool Open() {
++#ifdef _WIN32
++    WSADATA data;
++    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
++        return false;
++    }
++#endif
++    std::string text = Setting();
++    const bool listens = LocalPlayer() == 0;
++    if (listens) {
++        text = text.substr(std::strlen("listen:"));
++    }
++    sockaddr_in address;
++    if (!ReadAddress(text, address) || (!listens && address.sin_addr.s_addr == htonl(INADDR_ANY))) {
++        Log("[net] NB_NET is listen:<port> or <address>:<port>, not \"%s\"\n", Setting());
++        return false;
++    }
++    g_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++    if (g_socket == kNoSocket) {
++        return false;
++    }
++#ifdef _WIN32
++    u_long nonBlocking = 1;
++    ioctlsocket(g_socket, FIONBIO, &nonBlocking);
++#else
++    fcntl(g_socket, F_SETFL, fcntl(g_socket, F_GETFL, 0) | O_NONBLOCK);
++#endif
++    if (listens) {
++        return bind(g_socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
++    }
++    g_other = address;
++    g_otherKnown = true;
++    return true;
++}
++
++void Send(uint32_t readUpTo) {
++    if (!g_otherKnown) {
++        return;
++    }
++    Packet packet{};
++    packet.magic = kMagic;
++    packet.version = kVersion;
++    packet.player = static_cast<uint8_t>(LocalPlayer());
++    packet.delay = static_cast<uint8_t>(g_delay);
++    packet.controlMode = static_cast<uint8_t>(Bluetooth::CurrentControlMode());
++    packet.started = g_started;
++    packet.needs = g_have;
++    // Entries go by the retrace they were read on; the other asks by the one they are played on.
++    packet.first = std::max(g_started, g_theirNeeds > g_delay ? g_theirNeeds - g_delay : 0u);
++    const uint32_t count = readUpTo >= packet.first ? std::min(readUpTo - packet.first + 1, kMostEntries) : 0;
++    packet.count = static_cast<uint8_t>(count);
++    for (uint32_t i = 0; i < count; ++i) {
++        packet.entries[i] = g_mine[(packet.first + i) % kRing];
++    }
++    sendto(g_socket, reinterpret_cast<const char*>(&packet),
++           static_cast<int>(offsetof(Packet, entries) + count * sizeof(Entry)), 0,
++           reinterpret_cast<const sockaddr*>(&g_other), sizeof(g_other));
++}
++
++// Takes every packet that is here. False when the two cannot play together.
++bool Receive(uint32_t retrace) {
++    for (int i = 0; i < 256; ++i) {
++        Packet packet;
++        sockaddr_in from{};
++        socklen_t fromSize = sizeof(from);
++        const auto size = recvfrom(g_socket, reinterpret_cast<char*>(&packet), sizeof(packet), 0,
++                                   reinterpret_cast<sockaddr*>(&from), &fromSize);
++        if (size < 0) {
++#ifdef _WIN32
++            // "Nobody listens there" about a packet sent before: they may still be opening the game.
++            if (WSAGetLastError() == WSAECONNRESET) {
++                continue;
++            }
++#endif
++            return true;
++        }
++        if (static_cast<size_t>(size) < offsetof(Packet, entries) || packet.magic != kMagic ||
++            packet.player != 1 - LocalPlayer() ||
++            (g_otherKnown && (from.sin_addr.s_addr != g_other.sin_addr.s_addr || from.sin_port != g_other.sin_port))) {
++            continue;
++        }
++        if (!g_otherKnown) {
++            g_other = from;
++            g_otherKnown = true;
++        }
++        if (packet.version != kVersion || packet.delay != g_delay || packet.started != g_started ||
++            packet.controlMode != static_cast<uint8_t>(Bluetooth::CurrentControlMode())) {
++            Log("[net] not the same here and there: version %u and %u, delay %u and %u, first retrace %u and %u, "
++                "control mode %d and %d\n",
++                kVersion, packet.version, g_delay, packet.delay, g_started, packet.started,
++                static_cast<int>(Bluetooth::CurrentControlMode()), packet.controlMode);
++            Send(retrace); // so the other finds out too
++            return false;
++        }
++        if (packet.count > kMostEntries ||
++            static_cast<size_t>(size) != offsetof(Packet, entries) + packet.count * sizeof(Entry)) {
++            continue;
++        }
++        // They cannot need what this PC has not read yet, nor be further ahead than the delay lets them.
++        if (packet.needs > g_theirNeeds && packet.needs <= retrace + g_delay + 1) {
++            g_theirNeeds = packet.needs;
++        }
++        for (uint32_t entry = 0; entry < packet.count; ++entry) {
++            if (packet.first + entry + g_delay == g_have && g_have <= retrace + 2 * g_delay) {
++                g_theirs[(packet.first + entry) % kRing] = packet.entries[entry];
++                ++g_have;
++            }
++        }
++    }
++    return true;
++}
++
++void WaitForPacket() {
++#ifdef _WIN32
++    WSAPOLLFD waiting{g_socket, POLLRDNORM, 0};
++    WSAPoll(&waiting, 1, 1);
++#else
++    pollfd waiting{g_socket, POLLIN, 0};
++    poll(&waiting, 1, 1);
++#endif
++}
++
++// Waits for the other's controls for `retrace`. False when they do not come.
++bool WaitForTheirs(uint32_t retrace, bool first) {
++    const auto began = Clock::now();
++    auto sent = began;
++    while (true) {
++        if (!Receive(retrace)) {
++            return false;
++        }
++        // The first time both wait to hear from each other, even though the first retraces need nothing.
++        if (g_have > retrace && (!first || g_have > g_started + g_delay)) {
++            break;
++        }
++        const auto now = Clock::now();
++        if (now - began > (first ? Clock::duration(kWaitForTheOther) : Clock::duration(kGone))) {
++            return false;
++        }
++        if (now - sent >= kResendEvery) {
++            Send(retrace);
++            sent = now;
++            SDL_PumpEvents(); // the window still answers Windows
++        }
++        WaitForPacket();
++    }
++    const double waited = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
++    if (!first && waited > 1.0) {
++        g_waitedMs += waited;
++        g_longestMs = std::max(g_longestMs, waited);
++        ++g_waits;
++        // This PC is ahead of the other. Its pace starts again from here instead of hurrying to make up for
++        // the wait, or it would stay at the edge and stop at every packet that comes a little late.
++        DetClock::ResetPacing();
++    }
++    return true;
++}
++
++// Compares the memory of every retrace both have told about. False at the first that differs.
++bool SameMemory(uint32_t retrace) {
++    for (; g_checked <= retrace && g_checked + g_delay < g_have; ++g_checked) {
++        const uint32_t mine = g_mine[g_checked % kRing].memory, theirs = g_theirs[g_checked % kRing].memory;
++        if (mine != theirs) {
++            Log("[net] DESYNC at retrace %u: memory %08x here and %08x there\n", g_checked, mine, theirs);
++            return false;
++        }
++    }
++    return true;
++}
++
++} // namespace
++
++bool Enabled() { return Setting() != nullptr && DetClock::Enabled(); }
++
++size_t LocalPlayer() {
++    static const size_t s_player = Setting() != nullptr && std::strncmp(Setting(), "listen:", 7) != 0 ? 1 : 0;
++    return s_player;
++}
++
++std::array<EmulatedInput, 2> Exchange(uint32_t retrace, const EmulatedInput& mine) {
++    const bool first = g_state == State::NotStarted;
++    if (first) {
++        if (const char* delay = std::getenv("NB_NET_DELAY")) {
++            g_delay = static_cast<uint32_t>(std::clamp(std::atoi(delay), 1, static_cast<int>(kMostDelay)));
++        }
++        g_started = g_checked = retrace;
++        g_have = g_theirNeeds = retrace + g_delay;
++        g_state = State::Playing;
++        if (!Open()) {
++            PlayAlone("the connection could not be opened");
++        } else {
++            Log("[net] player %zu, delay %u retraces: waiting for the other player\n", LocalPlayer() + 1, g_delay);
++        }
++    }
++    g_mine[retrace % kRing] = Pack(mine, g_state == State::Playing ? MemoryPiece(retrace) : 0);
++
++    if (g_state == State::Playing) {
++        Send(retrace);
++        if (!WaitForTheirs(retrace, first)) {
++            PlayAlone("the other player is gone or cannot play with this copy");
++        } else if (!SameMemory(retrace)) {
++            Send(retrace); // so the other finds out too
++            PlayAlone("the two games are no longer the same");
++        } else if (first) {
++            Send(retrace); // the one who listens did not know where to send before
++            Log("[net] connected at retrace %u\n", retrace);
++            DetClock::ResetPacing();
++        }
++        constexpr uint32_t kReportEvery = 600;
++        if (g_state == State::Playing && retrace % kReportEvery == 0) {
++            Log("[net] retrace=%u waits=%u waited=%.0f ms longest=%.0f ms\n", retrace, g_waits, g_waitedMs,
++                g_longestMs);
++            g_waits = 0;
++            g_waitedMs = g_longestMs = 0.0;
++        }
++    }
++
++    std::array<EmulatedInput, 2> both{};
++    if (retrace >= g_started + g_delay) {
++        const uint32_t read = retrace - g_delay;
++        both[LocalPlayer()] = Unpack(g_mine[read % kRing]);
++        if (g_state == State::Playing) {
++            both[1 - LocalPlayer()] = Unpack(g_theirs[read % kRing]);
++        }
++    }
++    return both;
++}
++
++} // namespace Netplay
