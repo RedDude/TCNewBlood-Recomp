@@ -521,6 +521,8 @@ function toggle(key, label, extra = {}) {
 function renderOptions() {
   const w = t(), o = state.options;
   const europe = state.current === 'RKDP01' || state.current === 'RK2P01';
+  // New Blood draws 16:9 itself, so the choices for a 4:3 picture do nothing there.
+  const newBlood = state.current === 'RK2P01';
   const sceneNote = o.scenes === 'zoom' ? w.noteZoom : (o.scenes === 'stretch' ? w.noteStretch : w.noteBars);
   const language = GAME_LANGUAGES.find((l) => l[0] === o.gameLanguage) || GAME_LANGUAGES[0];
   const left =
@@ -533,8 +535,8 @@ function renderOptions() {
     (state.recompLauncher ? '' : toggle('checkUpdates', w.checkUpdates, { hint: w.checkUpdatesHint }));
   const right =
     '<div class="group">' + w.groupPicture + '</div>' +
-    row('operations', w.operations, [['original', w.original], ['wide', w.wide]], { note: o.operations === 'wide' ? w.noteWide : w.noteOriginal }) +
-    row('scenes', w.scenes, [['bars', w.original], ['zoom', w.zoom], ['stretch', w.stretch]], { note: sceneNote, warn: o.scenes !== 'bars' }) +
+    (newBlood ? '' : row('operations', w.operations, [['original', w.original], ['wide', w.wide]], { note: o.operations === 'wide' ? w.noteWide : w.noteOriginal }) +
+      row('scenes', w.scenes, [['bars', w.original], ['zoom', w.zoom], ['stretch', w.stretch]], { note: sceneNote, warn: o.scenes !== 'bars' })) +
     row('resolution', w.resolution, [['1', '×1'], ['2', '×2'], ['3', '×3'], ['4', '×4'], ['0', w.windowRes]]) +
     row('display', w.display, [['window', w.window], ['fullscreen', w.fullscreen]]) +
     toggle('showFps', w.showFps) +
