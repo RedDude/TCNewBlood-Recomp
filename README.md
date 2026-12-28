@@ -39,6 +39,8 @@ from your disc.
   keyboard or the controller instead of the Wii Remote.
 - **Quick start** (F10 > Mods): go straight to any operation, choosing the save file, difficulty,
   surgeon and number of players.
+- **Second Opinion's operations in co-op** (being tested): with its European disc in the launcher too,
+  a button on the episode screen shows them. See [the details](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
 - **Comfort options**, all off at first: skip the start-up screens and the opening movie, offer to
   skip the story the first time too, skip text, hold the click to read on, or go on by itself when
   the voice ends.
@@ -167,6 +169,8 @@ computadora a partir de tu disco.
   control en lugar del Wii Remote.
 - **Inicio rápido** (F10 > Mods): ve directo a cualquier operación, eligiendo la partida, la
   dificultad, el cirujano y el número de jugadores.
+- **Las cirugías de Second Opinion en cooperativo** (en pruebas): con su disco europeo también en el
+  launcher, un botón en la pantalla de episodios las muestra. Ver [los detalles](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
 - **Opciones de comodidad**, todas apagadas al principio: saltar las pantallas del inicio y la
   película de apertura, ofrecer saltar la historia también la primera vez, saltar texto, mantener el
   clic para leer, o avanzar solo cuando termina la voz.

@@ -1,0 +1,1265 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+index 8f09e6a..e49e5fe 100644
+--- a/runtime/src/hle/game_mods/new_blood_comfort.cpp
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -297,8 +297,10 @@ extern "C" void NewBloodTitleMovieStart(CpuContext* ctx) { NewBloodComfort::RunM
+ FOREIGN_GAME_WRAPPER(RK2P01, 80113980, NewBloodTitleMovieStart);
+ 
+ extern "C" void NewBloodEpisodeChoice(CpuContext* ctx) {
++    const uint32_t screen = ctx->gpr[3];
+     if (!NewBloodQuickStart::RunEpisodeChoice(ctx)) {
+         GuestFunctions::BaseTranslation(0x8018BDF8u)(ctx);
++        NewBloodSecondOpinion::AfterEpisodeChoice(screen, ctx);
+         NewBloodComfort::AfterEpisodeChoice(ctx);
+     }
+ }
+diff --git a/runtime/src/hle/game_mods/new_blood_mods.h b/runtime/src/hle/game_mods/new_blood_mods.h
+index 9eab4ec..2eacbd5 100644
+--- a/runtime/src/hle/game_mods/new_blood_mods.h
++++ b/runtime/src/hle/game_mods/new_blood_mods.h
+@@ -4,19 +4,44 @@
+ #include "guest_abi/cpu_context.h"
+ 
+ #include <cstdint>
++#include <span>
+ #include <string>
+ #include <vector>
+ 
+ namespace NewBloodQuickStart {
+ void DrawSettings();
+-// A list of the game's operations. True when another one is chosen.
+-bool ChooseOperation(const char* label, int& chapter, int& episode);
++// A list of the game's operations, and of Second Opinion's when secondOpinion is given: whether the one
++// chosen is one of those. True when another one is chosen.
++bool ChooseOperation(const char* label, int& chapter, int& episode, bool* secondOpinion = nullptr);
+ bool RunTitle(CpuContext* ctx);
+ bool RunEpisodeSetUp(CpuContext* ctx);
+ bool RunEpisodeChoice(CpuContext* ctx);
+ void RunStartEpisode(uint32_t function, CpuContext* ctx);
+ } // namespace NewBloodQuickStart
+ 
++// Second Opinion's operations, from the player's own disc (new_blood_second_opinion.cpp).
++namespace NewBloodSecondOpinion {
++struct Operation {
++    int chapter;
++    int episode;
++    const char* name;
++};
++std::span<const Operation> Operations();
++const Operation* Find(int chapter, int episode);
++// Whether its disc is there.
++bool Available();
++// From here on the game plays that operation when that chapter and episode are started: its parts are
++// choosing the surgeon and the operation. False if it could not be read.
++bool Begin(int chapter, int episode);
++// Leaves the game as it was before Begin, if it was called.
++void End();
++// Whether the episode screen lists its operations instead of the game's, and back to the game's.
++bool ListOpen();
++void CloseList();
++// After the episode screen's wait for a choice (screen: its work area), with the step it goes on to in r3.
++void AfterEpisodeChoice(uint32_t screen, CpuContext* ctx);
++} // namespace NewBloodSecondOpinion
++
+ namespace NewBloodComfort {
+ // Every time the game opens a page of a message.
+ void PageOpened();
+diff --git a/runtime/src/hle/game_mods/new_blood_quick_start.cpp b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+index 05fb187..9d8cae1 100644
+--- a/runtime/src/hle/game_mods/new_blood_quick_start.cpp
++++ b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+@@ -4,6 +4,7 @@
+ //   new_blood_quick_start = true          go straight to the operation when the game starts
+ //   new_blood_quick_chapter = 1           the chapter (8: X Missions, 11: Challenge Mode)
+ //   new_blood_quick_episode = 1           and the episode in it
++//   new_blood_quick_game = 1              2: they are Second Opinion's (new_blood_second_opinion.cpp)
+ //   new_blood_quick_save = 0              the save file, 1 to 4; 0: the one played the longest
+ //   new_blood_quick_difficulty = 0        1 easy, 2 normal, 3 hard; 0: the save's own
+ //   new_blood_quick_surgeon = 0           1 Markus, 2 Valerie; 0: the game asks
+@@ -54,6 +55,7 @@ namespace {
+ constexpr const char* kOnKey = "new_blood_quick_start";
+ constexpr const char* kChapterKey = "new_blood_quick_chapter";
+ constexpr const char* kEpisodeKey = "new_blood_quick_episode";
++constexpr const char* kGameKey = "new_blood_quick_game";
+ constexpr const char* kSaveKey = "new_blood_quick_save";
+ constexpr const char* kDifficultyKey = "new_blood_quick_difficulty";
+ constexpr const char* kSurgeonKey = "new_blood_quick_surgeon";
+@@ -73,7 +75,8 @@ int Setting(const char* key, int fallback, int least, int most) {
+ constexpr int kSaveFiles = 4;
+ std::atomic_bool g_atStart{RuntimeConfigFile::ModSetting(kOnKey, false)};
+ std::atomic_int g_chapter{Setting(kChapterKey, 1, 1, 11)};
+-std::atomic_int g_episode{Setting(kEpisodeKey, 1, 1, 9)};
++std::atomic_int g_episode{Setting(kEpisodeKey, 1, 1, 16)};
++std::atomic_int g_game{Setting(kGameKey, 1, 1, 2)}; // 2: Second Opinion
+ std::atomic_int g_save{Setting(kSaveKey, 0, 0, kSaveFiles)};
+ std::atomic_int g_difficulty{Setting(kDifficultyKey, 0, 0, 3)};
+ std::atomic_int g_surgeon{Setting(kSurgeonKey, 0, 0, 2)};
+@@ -94,6 +97,9 @@ constexpr uint32_t kTitles = 0x80482348u;       // the titles, by language and c
+ constexpr uint32_t kPartBriefing = 1;
+ constexpr uint32_t kPartOperation = 2;
+ constexpr uint32_t kPartSurgeon = 6;
++// The one chosen in the episode screen when what is played is not in it.
++constexpr int kStandInChapter = 1;
++constexpr int kStandInEpisode = 1;
+ 
+ struct Episode {
+     int chapter;
+@@ -141,6 +147,10 @@ bool HasOperation(int chapter, int episode) {
+     return chapter > 0 && FindPart(chapter, episode, kPartOperation) >= 0;
+ }
+ 
++bool SecondOpinion() {
++    return g_game.load(std::memory_order_relaxed) == 2;
++}
++
+ int FirstPart(int chapter, int episode) {
+     int part = -1;
+     if (g_briefing.load(std::memory_order_relaxed)) {
+@@ -186,6 +196,13 @@ std::string Label(int chapter, int episode) {
+     return Title(chapter, episode);
+ }
+ 
++std::string SecondOpinionLabel(int chapter, int episode) {
++    const auto* operation = NewBloodSecondOpinion::Find(chapter, episode);
++    char text[80];
++    std::snprintf(text, sizeof text, "SO %d-%d  %s", chapter, episode, operation != nullptr ? operation->name : "");
++    return text;
++}
++
+ // ---------------------------------------------------------------- calling the game
+ uint32_t Call(uint32_t function, CpuContext* ctx, std::initializer_list<uint32_t> arguments) {
+     uint32_t reg = 3;
+@@ -308,9 +325,18 @@ int AskedIndex() {
+     if (!g_asked.load(std::memory_order_relaxed)) {
+         return -1;
+     }
++    NewBloodSecondOpinion::CloseList();
+     const int chapter = g_chapter.load(std::memory_order_relaxed);
+     const int episode = g_episode.load(std::memory_order_relaxed);
+-    const int index = HasOperation(chapter, episode) ? IndexOf(chapter, episode) : -1;
++    int index = -1;
++    if (SecondOpinion()) {
++        // The episode screen starts one of its own, and RunStartEpisode changes it.
++        if (NewBloodSecondOpinion::Available() && NewBloodSecondOpinion::Find(chapter, episode)) {
++            index = IndexOf(kStandInChapter, kStandInEpisode);
++        }
++    } else if (HasOperation(chapter, episode)) {
++        index = IndexOf(chapter, episode);
++    }
+     if (index < 0) {
+         RT_LOG(RT_TAG_MOD) << "Quick start: there is no operation " << chapter << "-" << episode << std::endl;
+         g_asked.store(false, std::memory_order_relaxed);
+@@ -346,14 +372,17 @@ void Choice(const char* label, const char* key, std::atomic_int& value, const ch
+ 
+ } // namespace
+ 
+-bool ChooseOperation(const char* label, int& chapter, int& episode) {
++bool ChooseOperation(const char* label, int& chapter, int& episode, bool* secondOpinion) {
+     bool changed = false;
+-    if (ImGui::BeginCombo(label, Label(chapter, episode).c_str(), ImGuiComboFlags_HeightLarge)) {
++    const bool theirs = secondOpinion != nullptr && *secondOpinion;
++    const std::string now = theirs ? SecondOpinionLabel(chapter, episode) : Label(chapter, episode);
++    if (ImGui::BeginCombo(label, now.c_str(), ImGuiComboFlags_HeightLarge)) {
+         for (int c = 1; c < static_cast<int>(kChapterCount); ++c) {
+             const int count = static_cast<int>(std::min<uint32_t>(Memory::Read32(kChapters + c * 8 + 4), 16));
+             bool titled = false;
+             for (int e = 1; e <= count; ++e) {
+-                if (!HasOperation(c, e) || IndexOf(c, e) < 0) {
++                // Chapter 9 is the X Missions again, not in the list, which can be Second Opinion's now.
++                if (!HasOperation(c, e) || c == 9) {
+                     continue;
+                 }
+                 if (!titled) {
+@@ -363,9 +392,32 @@ bool ChooseOperation(const char* label, int& chapter, int& episode) {
+                     ImGui::SeparatorText(c <= 7 ? text : Title(c, 0).c_str());
+                 }
+                 ImGui::PushID(c * 100 + e);
+-                if (ImGui::Selectable(Label(c, e).c_str(), c == chapter && e == episode)) {
++                if (ImGui::Selectable(Label(c, e).c_str(), !theirs && c == chapter && e == episode)) {
+                     chapter = c;
+                     episode = e;
++                    if (secondOpinion != nullptr) {
++                        *secondOpinion = false;
++                    }
++                    changed = true;
++                }
++                ImGui::PopID();
++            }
++        }
++        if (secondOpinion != nullptr && NewBloodSecondOpinion::Available()) {
++            int titled = 0;
++            for (const auto& operation : NewBloodSecondOpinion::Operations()) {
++                if (operation.chapter != titled) {
++                    titled = operation.chapter;
++                    char text[40];
++                    std::snprintf(text, sizeof text, "Second Opinion, chapter %d", titled);
++                    ImGui::SeparatorText(titled <= 7 ? text : "Second Opinion, X Missions");
++                }
++                ImGui::PushID(10000 + operation.chapter * 100 + operation.episode);
++                if (ImGui::Selectable(SecondOpinionLabel(operation.chapter, operation.episode).c_str(),
++                                      theirs && operation.chapter == chapter && operation.episode == episode)) {
++                    chapter = operation.chapter;
++                    episode = operation.episode;
++                    *secondOpinion = true;
+                     changed = true;
+                 }
+                 ImGui::PopID();
+@@ -380,7 +432,9 @@ void DrawSettings() {
+     int chapter = g_chapter.load(std::memory_order_relaxed);
+     int episode = g_episode.load(std::memory_order_relaxed);
+     ImGui::SeparatorText("Quick start");
+-    if (ChooseOperation("Operation", chapter, episode)) {
++    bool secondOpinion = SecondOpinion();
++    if (ChooseOperation("Operation", chapter, episode, &secondOpinion)) {
++        SaveNumber(kGameKey, g_game, secondOpinion ? 2 : 1);
+         SaveNumber(kChapterKey, g_chapter, chapter);
+         SaveNumber(kEpisodeKey, g_episode, episode);
+     }
+@@ -409,7 +463,14 @@ void DrawSettings() {
+     } else if (ImGui::Button("Open it now")) {
+         g_asked.store(true, std::memory_order_relaxed);
+     }
+-    ImGui::TextDisabled("Finishing it counts as in the normal game; saving is still up to you.");
++    if (secondOpinion) {
++        ImGui::TextDisabled("Second Opinion's operations keep no score, and start without their briefing.");
++    } else {
++        ImGui::TextDisabled("Finishing it counts as in the normal game; saving is still up to you.");
++    }
++    if (!NewBloodSecondOpinion::Available()) {
++        ImGui::TextDisabled("With Second Opinion's European disc in the launcher too, its operations are listed here.");
++    }
+ }
+ 
+ // The title. While an operation is asked for, its step 2 loads the save instead of opening the logos
+@@ -427,6 +488,9 @@ bool RunTitle(CpuContext* ctx) {
+     constexpr uint32_t kGoToEpisodes = 0x80116654u;
+     const uint32_t work = Memory::Read32(ctx->gpr[3] + kTaskWork);
+     const uint32_t step = Memory::Read32(work);
++    if (step == kStepOpenTitle) {
++        NewBloodSecondOpinion::CloseList();
++    }
+     if ((step != kStepOpenTitle && step != kStepTitle) || (s_read == 0 && AskedIndex() < 0)) {
+         return false;
+     }
+@@ -447,6 +511,7 @@ bool RunTitle(CpuContext* ctx) {
+         ctx->gpr[3] = self;
+         return false;
+     }
++    NewBloodSecondOpinion::End();
+     if (!LoadSave(ctx)) {
+         ctx->gpr[3] = 0;
+         return true;
+@@ -462,6 +527,7 @@ bool RunEpisodeSetUp(CpuContext* ctx) {
+     constexpr uint32_t kFlags = 0x2Cu;
+     constexpr uint32_t kStepStart = 0x12u;
+     const uint32_t screen = ctx->gpr[3];
++    NewBloodSecondOpinion::End();
+     if ((Memory::Read32(screen + kFlags) & 7u) == 0 || (Memory::Read32(screen + kFlags) & 4u) != 0) {
+         return false;
+     }
+@@ -492,11 +558,37 @@ bool RunEpisodeChoice(CpuContext* ctx) {
+ 
+ // Starting an episode (r3 the chapter, r4 the episode; answers its task): from the chosen part on.
+ void RunStartEpisode(uint32_t function, CpuContext* ctx) {
+-    const int chapter = static_cast<int>(ctx->gpr[3]);
+-    const int episode = static_cast<int>(ctx->gpr[4]);
++    int chapter = static_cast<int>(ctx->gpr[3]);
++    int episode = static_cast<int>(ctx->gpr[4]);
++    if (chapter != 0) {
++        NewBloodSecondOpinion::End();
++    }
++    const int wantedChapter = g_chapter.load(std::memory_order_relaxed);
++    const int wantedEpisode = g_episode.load(std::memory_order_relaxed);
++    const bool theirs = SecondOpinion();
++    const bool asked = g_asked.load(std::memory_order_relaxed) &&
++                       (theirs ? chapter == kStandInChapter && episode == kStandInEpisode
++                               : chapter == wantedChapter && episode == wantedEpisode);
++    if (!asked && NewBloodSecondOpinion::ListOpen()) {
++        if (!NewBloodSecondOpinion::Begin(chapter, episode)) {
++            // Its number may be no episode of this game.
++            ctx->gpr[3] = kStandInChapter;
++            ctx->gpr[4] = kStandInEpisode;
++        }
++    }
++    if (asked && theirs) {
++        if (!NewBloodSecondOpinion::Begin(wantedChapter, wantedEpisode)) {
++            g_asked.store(false, std::memory_order_relaxed);
++            GuestFunctions::BaseTranslation(function)(ctx);
++            return;
++        }
++        chapter = wantedChapter;
++        episode = wantedEpisode;
++        ctx->gpr[3] = static_cast<uint32_t>(chapter);
++        ctx->gpr[4] = static_cast<uint32_t>(episode);
++    }
+     GuestFunctions::BaseTranslation(function)(ctx);
+-    if (!g_asked.load(std::memory_order_relaxed) || chapter != g_chapter.load(std::memory_order_relaxed) ||
+-        episode != g_episode.load(std::memory_order_relaxed)) {
++    if (!asked) {
+         return;
+     }
+     g_asked.store(false, std::memory_order_relaxed);
+@@ -513,7 +605,8 @@ void RunStartEpisode(uint32_t function, CpuContext* ctx) {
+     }
+     Call(kSetFlag, ctx, {kSkipStory});
+     ctx->gpr[3] = task;
+-    RT_LOG(RT_TAG_MOD) << "Quick start: " << chapter << "-" << episode << " from part " << part << std::endl;
++    RT_LOG(RT_TAG_MOD) << "Quick start: " << (theirs ? "Second Opinion's " : "") << chapter << "-" << episode
++                       << " from part " << part << std::endl;
+ }
+ 
+ } // namespace NewBloodQuickStart
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+new file mode 100644
+index 0000000..82b4d2c
+--- /dev/null
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -0,0 +1,948 @@
++// Trauma Center: New Blood, European disc (RK2P01): the operations of Trauma Center: Second Opinion,
++// European disc (RKDP01), played with New Blood's engine, so one or two surgeons can do them. They are
++// chosen in the episode screen, with a button under "Mode", or in F10 > Mods > Quick start. Nothing of Second Opinion comes with this file: it is read from the
++// player's own disc, extracted next to New Blood's (Disc/RKDP01, where the launcher leaves it) or in
++//   [paths] second_opinion_root = "<the folder with sys and files>"
++//
++// Both games share their engine. An operation is a script (operation/data/OPE<chapter><episode>.DAT), its
++// messages and its shapes, all in the same formats, and New Blood still has the code of everything Second
++// Opinion's scripts put in a patient. So, while one of them is being played:
++//   - The operation keeps Second Opinion's own numbers. New Blood's pieces ask for them: what is special
++//     in 5-8, 6-8 or 7-5, for one, is still written with those numbers.
++//   - Its record (time, vitals, rules) is taken from Second Opinion's main.dol and put in the game's table
++//     of episodes. That needs room: chapter 9, which the game never lists, lends its own.
++//   - Its messages have commands inside. New Blood's arrow takes one more number, which of the arrows it
++//     is, so it gets it; and the voices are not on this disc, so they are left out: the same numbers are
++//     other people's lines here.
++//   - Files are first looked for in the packs in memory (0x8002BD48). That search answers with Second
++//     Opinion's for the script, the messages and the shapes.
++// When it ends, the table goes back to how it was, and so does the progress: the score belongs to an
++// operation this game does not have.
++//
++// The button in the episode screen ("NB" or "SO") changes the list for Second Opinion's and back:
++//   - The list is a table (0x80483FD0) and its count: Second Opinion's operations are written over it, and
++//     their titles over those of a language that is not the one being used.
++//   - The screen asks about a chapter and an episode whether it is open and whether it has a score. While
++//     the list is Second Opinion's, all of them are open and none has a score.
++//   - The button is the one of "Mode" drawn again further down, with other letters.
++//
++// Las operaciones de Second Opinion (disco europeo) con el motor de New Blood, para uno o dos cirujanos.
++// Se leen del disco del propio jugador; aquí no viene nada de él. Mientras dura una, conserva su número
++// original, sus reglas se ponen en la tabla de episodios y sus archivos responden a la búsqueda del juego.
++// Al terminar, la tabla y el progreso vuelven a como estaban.
++
++#include "bluetooth/lobby.h"
++#include "guest_abi/cpu_context.h"
++#include "guest_abi/dispatch.h"
++#include "guest_function_imports.h"
++#include "hle_stubs.h"
++#include "memory.h"
++#include "new_blood_mods.h"
++#include "runtime_config.h"
++#include "runtime_log.h"
++
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <cctype>
++#include <cstdint>
++#include <cstdio>
++#include <filesystem>
++#include <fstream>
++#include <optional>
++#include <string>
++#include <system_error>
++#include <vector>
++
++namespace NewBloodSecondOpinion {
++namespace {
++
++namespace fs = std::filesystem;
++using Bytes = std::vector<uint8_t>;
++
++// Chapter 0 (the tutorial and the extra patients of 4-2 and 5-3) is left out.
++constexpr Operation kOperations[] = {
++    {1, 1, "Glass in the arm"},
++    {1, 2, "Stomach tumour"},
++    {1, 3, "Pancreas tumours"},
++    {1, 5, "Polyps in the throat"},
++    {1, 6, "Small intestine tumours"},
++    {1, 8, "Car accident"},
++    {2, 1, "Blood clots"},
++    {2, 3, "Training"},
++    {2, 4, "Aneurysms"},
++    {2, 6, "Bleeding lung"},
++    {2, 9, "Lung, second operation"},
++    {2, 11, "Heart valve"},
++    {3, 2, "Kyriaki"},
++    {3, 4, "Deftera"},
++    {3, 6, "The bomb"},
++    {3, 8, "Fluid in the lungs"},
++    {3, 10, "Unknown infection"},
++    {4, 2, "Tetarti, samples"},
++    {4, 4, "Tetarti, the serum"},
++    {4, 6, "Pempti"},
++    {4, 7, "First puzzle"},
++    {4, 8, "Pempti, new treatment"},
++    {4, 9, "Second puzzle"},
++    {4, 10, "Pempti, the laser"},
++    {5, 2, "Kyriaki, several patients"},
++    {5, 3, "Triti"},
++    {5, 4, "Tetarti, mutated"},
++    {5, 6, "Paraskevi"},
++    {5, 8, "Unknown infection"},
++    {5, 9, "Unknown infection in the heart"},
++    {6, 3, "Tetarti returns"},
++    {6, 4, "Kyriaki and Paraskevi"},
++    {6, 6, "Pempti returns"},
++    {6, 7, "Several patients"},
++    {6, 8, "Savato"},
++    {7, 1, "Broken arm"},
++    {7, 2, "Unusual tumour"},
++    {7, 3, "Poor light"},
++    {7, 4, "Kidney transplant"},
++    {7, 5, "Kyriaki, as instructed"},
++    {8, 1, "X: Kyriaki"},
++    {8, 2, "X: Deftera"},
++    {8, 3, "X: Triti"},
++    {8, 4, "X: Tetarti"},
++    {8, 5, "X: Pempti"},
++    {8, 6, "X: Paraskevi"},
++    {8, 7, "X: Savato"},
++};
++
++// ---------------------------------------------------------------- Second Opinion's disc
++bool ReadFile(const fs::path& path, Bytes& bytes) {
++    std::ifstream file(path, std::ios::binary | std::ios::ate);
++    if (!file) {
++        return false;
++    }
++    bytes.resize(static_cast<size_t>(file.tellg()));
++    file.seekg(0);
++    return bytes.empty() ||
++           static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
++}
++
++bool IsSecondOpinion(const fs::path& root) {
++    std::ifstream file(root / "sys" / "boot.bin", std::ios::binary);
++    std::array<char, 6> id{};
++    return file.read(id.data(), id.size()) && std::string(id.data(), id.size()) == "RKDP01";
++}
++
++// The folder with its sys and files, or nothing.
++fs::path FindDisc() {
++    try {
++        const auto document = toml::parse(RuntimeConfigFile::ResolveConfigPath());
++        const auto chosen =
++            RuntimeConfigFile::FindConfigValue<std::string>(document, "paths", "second_opinion_root");
++        if (chosen && !chosen->empty()) {
++            const fs::path root = RuntimeConfigFile::PathFromUtf8(*chosen);
++            return IsSecondOpinion(root) ? root : fs::path{};
++        }
++    } catch (const std::exception&) {
++        // Settings that cannot be read say nothing about it.
++    }
++    // New Blood's is <discs>/RK2P01/DATA or <discs>/RK2P01.
++    std::error_code ec;
++    fs::path at = fs::absolute(RuntimeConfigFile::ResolvedDvdRoot(), ec).lexically_normal();
++    for (int up = 0; up < 3 && at.has_parent_path(); ++up) {
++        at = at.parent_path();
++        for (const fs::path& root : {at / "RKDP01" / "DATA", at / "RKDP01"}) {
++            if (IsSecondOpinion(root)) {
++                return root;
++            }
++        }
++    }
++    return {};
++}
++
++const fs::path& Disc() {
++    static const fs::path root = FindDisc();
++    return root;
++}
++
++uint32_t Big32(const uint8_t* at) {
++    return uint32_t{at[0]} << 24 | uint32_t{at[1]} << 16 | uint32_t{at[2]} << 8 | at[3];
++}
++
++// Where an address of its main.dol is in the file, or nothing when it does not hold that many bytes.
++std::optional<uint32_t> InDol(const Bytes& dol, uint32_t address, uint32_t size) {
++    constexpr int kSections = 18;
++    for (int i = 0; i < kSections; ++i) {
++        const uint32_t offset = Big32(&dol[i * 4]);
++        const uint32_t start = Big32(&dol[0x48 + i * 4]);
++        const uint32_t length = Big32(&dol[0x90 + i * 4]);
++        if (address >= start && uint64_t{address} + size <= uint64_t{start} + length &&
++            uint64_t{offset} + length <= dol.size()) {
++            return offset + (address - start);
++        }
++    }
++    return std::nullopt;
++}
++
++constexpr uint32_t kRecordWords = 13;
++using Record = std::array<uint32_t, kRecordWords>;
++
++// An operation's record: its rules, vitals, time and songs.
++std::optional<Record> ReadRecord(int chapter, int episode) {
++    constexpr uint32_t kChapters = 0x80290B88u; // as New Blood's: the episodes, how many
++    constexpr uint32_t kChapterCount = 10;
++    constexpr uint32_t kEpisodeSize = 0x10u; // +0xC the record
++    Bytes dol;
++    if (chapter < 0 || chapter >= static_cast<int>(kChapterCount) ||
++        !ReadFile(Disc() / "sys" / "main.dol", dol) || dol.size() < 0x100) {
++        return std::nullopt;
++    }
++    const auto entry = InDol(dol, kChapters + chapter * 8, 8);
++    if (!entry || episode < 1 || episode > static_cast<int>(Big32(&dol[*entry + 4]))) {
++        return std::nullopt;
++    }
++    const auto at = InDol(dol, Big32(&dol[*entry]) + (episode - 1) * kEpisodeSize, kEpisodeSize);
++    const auto from = at ? InDol(dol, Big32(&dol[*at + 0xC]), kRecordWords * 4) : std::nullopt;
++    if (!from) {
++        return std::nullopt;
++    }
++    Record record;
++    for (uint32_t i = 0; i < kRecordWords; ++i) {
++        record[i] = Big32(&dol[*from + i * 4]);
++    }
++    return record;
++}
++
++// A file out of one of its packs: 0x100 bytes of name, the last four its size with the low byte first,
++// and then the file, up to a multiple of 64. This game does not compress them.
++bool ReadPacked(const fs::path& pack, const std::string& name, Bytes& bytes) {
++    std::ifstream file(pack, std::ios::binary);
++    std::array<uint8_t, 0x100> head{};
++    while (file.read(reinterpret_cast<char*>(head.data()), head.size()) && head[0] != 0) {
++        const uint32_t size =
++            uint32_t{head[0xFF]} << 24 | uint32_t{head[0xFE]} << 16 | uint32_t{head[0xFD]} << 8 | head[0xFC];
++        std::string here(reinterpret_cast<const char*>(head.data()), 0xFC);
++        here.resize(std::min(here.size(), here.find('\0')));
++        if (here == name) {
++            std::error_code ec;
++            if (size > fs::file_size(pack, ec) || ec) {
++                return false;
++            }
++            bytes.resize(size);
++            return static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()), size));
++        }
++        file.seekg((uint64_t{size} + 63) / 64 * 64, std::ios::cur);
++    }
++    return false;
++}
++
++// ---------------------------------------------------------------- the operation being played
++constexpr uint32_t kChapters = 0x80404978u; // 8 bytes each: its episodes, how many
++constexpr uint32_t kEpisodeSize = 0x10u;    // the kind, its parts, how many, its record
++constexpr uint32_t kOperationKind = 4; // 1: it has a story, 2: a briefing, 4: an operation; their messages are waited for
++constexpr uint32_t kMostEpisodes = 16;
++constexpr uint32_t kRoomForEpisodes = 0x8040196Cu; // chapter 9's six records, 0x44 bytes each
++constexpr uint32_t kRoomForEpisodesSize = 6 * 0x44u;
++constexpr uint32_t kRoomForRecord = 0x80404898u; // chapter 9's six episodes
++constexpr uint32_t kRoomForRecordSize = 6 * kEpisodeSize;
++constexpr uint32_t kRecordSize = 0x44u;
++constexpr uint32_t kParts = kRoomForRecord + kRecordSize;
++constexpr uint32_t kPartOperation = 2;
++constexpr uint32_t kPartSurgeon = 6;
++constexpr uint32_t kArrow = kRoomForEpisodes + kMostEpisodes * kEpisodeSize; // what a text's arrow says
++constexpr uint32_t kTextNumberSize = 6; // in a text's commands: 2 bytes of kind and the number
++constexpr uint32_t kArrowSize = 4 * kTextNumberSize;
++constexpr uint32_t kAreaName = 0x803B3FF4; // in "AREA%02X%02x%02d%02d", from its small x
++constexpr uint32_t kProgress = 0x80603180u;
++constexpr uint32_t kProgressSize = 0x80603184u;
++static_assert(kRecordSize + 2 * 8 <= kRoomForRecordSize && kMostEpisodes * kEpisodeSize + kArrowSize <= kRoomForEpisodesSize);
++
++struct Kept {
++    uint32_t address = 0;
++    Bytes bytes;
++};
++
++struct Playing {
++    int chapter = 0; // 0: none
++    int episode = 0;
++    std::vector<Kept> kept; // what goes back when it ends
++};
++Playing s_playing; // game thread only
++
++Kept Copy(uint32_t address, uint32_t size) {
++    Kept kept{address, Bytes(size)};
++    for (uint32_t i = 0; i < size; ++i) {
++        kept.bytes[i] = Memory::Read8(address + i);
++    }
++    return kept;
++}
++
++void Keep(uint32_t address, uint32_t size) {
++    s_playing.kept.push_back(Copy(address, size));
++}
++
++// Its songs are not in this game; these take the same places.
++uint32_t Song(uint32_t theirs) {
++    switch (theirs) {
++    case 0x0C: return 0x16;
++    case 0x0D: return 0x17;
++    case 0x0E: return 0x18;
++    case 0x11: return 0x1B;
++    default: return 0x15;
++    }
++}
++
++void WriteRecord(const Record& record) {
++    constexpr uint32_t kNaomi = 1; // it chose the surgeon; here the player does
++    // Only in 3-6, the bomb: the vitals and the tools start hidden. There they come out later; here they
++    // never do.
++    constexpr uint32_t kHideTools = 8;
++    constexpr uint32_t kFirstSong = 4;
++    constexpr uint32_t kAfterFailing = 8;
++    constexpr uint32_t kNoScene = 3;
++    constexpr uint32_t kFirstVoice = 10; // they are not in this game either
++    // The table where the tools reach, which Second Opinion's records do not have: what most have here.
++    constexpr uint32_t kReach[] = {0xC4200000u, 0xC3F00000u, 0x44A00000u, 0x44700000u};
++    for (uint32_t i = 0; i < kRecordSize / 4; ++i) {
++        uint32_t value = 0;
++        if (i == 0) {
++            value = record[0] & ~(kNaomi | kHideTools);
++        } else if (i >= kFirstSong && i < kFirstSong + 3) {
++            value = Song(record[i]);
++        } else if (i == kAfterFailing) {
++            value = kNoScene;
++        } else if (i < kFirstVoice) {
++            value = record[i];
++        } else if (i >= kRecordWords) {
++            value = kReach[i - kRecordWords];
++        }
++        Memory::Write32(kRoomForRecord + i * 4, value);
++    }
++}
++
++std::string GuestText(uint32_t at) {
++    std::string text;
++    for (int i = 0; i < 256 && at != 0; ++i, ++at) {
++        const uint8_t c = Memory::Read8(at);
++        if (c == 0) {
++            break;
++        }
++        text.push_back(static_cast<char>(c));
++    }
++    return text;
++}
++
++bool SameText(const std::string& a, const std::string& b) {
++    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) {
++        return std::tolower(x) == std::tolower(y);
++    });
++}
++
++// ---------------------------------------------------------------- the list in the episode screen
++constexpr uint32_t kListed = 0x80483FD0u; // 0x1C bytes each: its number and kind, the chapter, the episode,
++constexpr uint32_t kListedSize = 0x1Cu;   // the numbers of the one before and the one after,
++constexpr uint32_t kListedCount = 0x806014C4u;
++constexpr uint32_t kNextChapters = 0x80484620u; // 8 bytes each: the chapter before and the one after
++constexpr uint32_t kNextChaptersSize = 9 * 8u;
++constexpr uint32_t kScreenTask = 0x80603700u; // the episode screen's, or 0
++constexpr uint32_t kTaskWork = 0x38u;
++// The titles in Italian lend their place to these, or the ones in Spanish when the game is in Italian.
++constexpr uint32_t kSpanishTitles = 0x80483068u;
++constexpr uint32_t kItalianTitles = 0x80483658u;
++constexpr uint32_t kItalianTable = 0x80483BB0u;
++constexpr uint32_t kTitlesSize = 0x558u;
++constexpr uint32_t kTitleChapters = 12;
++// In the screen's work area:
++constexpr uint32_t kTitlesAt = 0x3158u;
++constexpr uint32_t kLastAt = 0x48u; // how far down it goes
++constexpr uint32_t kChosen = 0x1C34u;
++constexpr uint32_t kCardHeight = 90;
++constexpr uint32_t kFlags = 0x40u; // in the progress: a bit for each episode that is open
++constexpr uint32_t kEpisodeFlags = 56;
++constexpr uint32_t kButtonsPressed = 0x8051B2BCu;
++constexpr uint32_t kChooseButtons = 0x804774B0u; // which of them choose
++
++constexpr float kButtonBelow = 88.0f; // how much further down than "Mode"
++
++struct List {
++    bool open = false; // it is Second Opinion's
++    std::vector<Kept> kept;
++    uint32_t titles = 0; // the screen's own
++    uint32_t last = 0;   // and how far down it went
++    uint32_t flag = 0;   // an episode that is open
++    uint32_t chosen[2] = {0, 0}; // in each of the lists
++};
++List s_list;          // game thread only
++bool s_over = false;  // the pointer is on the button
++bool s_pressed = false;
++bool s_back = false; // the screen comes back from one of these operations
++bool s_drawing = false; // the button, not "Mode"
++float s_drawnX = 0;
++float s_drawnY = 0;
++bool s_drawn = false;
++int s_cardEpisode = 0; // the card being drawn is of an episode of two digits
++bool s_cardDash = false; // and the dash before them is already there
++
++// Whether the episode screen is asking about Second Opinion's operations.
++bool Asking() {
++    return s_list.open && s_playing.chapter == 0;
++}
++
++uint32_t Screen() {
++    const uint32_t task = Memory::Read32(kScreenTask);
++    return task != 0 ? Memory::Read32(task + kTaskWork) : 0;
++}
++
++void WriteFloat(uint32_t at, float value) {
++    Memory::Write32(at, std::bit_cast<uint32_t>(value));
++}
++
++// Its titles, as the game keeps them: by chapter, by episode, the text.
++void WriteTitles(uint32_t at) {
++    const uint32_t end = at + kTitlesSize;
++    uint32_t text = at + kTitleChapters * 4;
++    for (uint32_t chapter = 0; chapter < kTitleChapters; ++chapter) {
++        int last = 0;
++        for (const Operation& operation : kOperations) {
++            last = operation.chapter == static_cast<int>(chapter) ? operation.episode : last;
++        }
++        Memory::Write32(at + chapter * 4, text);
++        for (int episode = 0; episode <= last; ++episode) {
++            Memory::Write32(text, 0);
++            text += 4;
++        }
++    }
++    for (const Operation& operation : kOperations) {
++        const std::string name = operation.name;
++        if (text + name.size() + 1 > end) {
++            break; // that card stays without a title
++        }
++        Memory::Write32(Memory::Read32(at + operation.chapter * 4) + operation.episode * 4, text);
++        for (const char c : name) {
++            Memory::Write8(text++, static_cast<uint8_t>(c));
++        }
++        Memory::Write8(text++, 0);
++    }
++}
++
++bool OpenList(uint32_t screen) {
++    const uint32_t count = Memory::Read32(kListedCount);
++    const uint32_t progress = Memory::Read32(kProgress);
++    uint32_t flag = 0;
++    while (flag < kEpisodeFlags && (Memory::Read32(progress + kFlags + flag / 32 * 4) >> flag % 32 & 1) == 0) {
++        ++flag;
++    }
++    // The screen has room for as many cards as New Blood's list.
++    if (count < std::size(kOperations) || flag == kEpisodeFlags) {
++        return false;
++    }
++    s_list.flag = flag;
++    s_list.titles = Memory::Read32(screen + kTitlesAt);
++    const uint32_t titles = s_list.titles == kItalianTable ? kSpanishTitles : kItalianTitles;
++    s_list.kept = {Copy(kListed, count * kListedSize), Copy(kListedCount, 4), Copy(kNextChapters, kNextChaptersSize),
++                   Copy(titles, kTitlesSize)};
++    s_list.last = Memory::Read32(screen + kLastAt);
++    const auto number = [](size_t i) -> uint32_t {
++        return i < std::size(kOperations) ? kOperations[i].chapter << 8 | kOperations[i].episode : 0xFFFFu;
++    };
++    for (size_t i = 0; i < std::size(kOperations); ++i) {
++        constexpr uint32_t kKind = 2;
++        const uint32_t at = kListed + static_cast<uint32_t>(i) * kListedSize;
++        Memory::Write32(at, number(i) << 16 | kKind);
++        Memory::Write32(at + 4, kOperations[i].chapter);
++        Memory::Write32(at + 8, kOperations[i].episode);
++        Memory::Write32(at + 0xC, number(i - 1) << 16 | number(i + 1));
++        for (uint32_t rest = 0x10; rest < kListedSize; rest += 4) {
++            Memory::Write32(at + rest, 0xFFFFFFFFu);
++        }
++    }
++    Memory::Write32(kListedCount, static_cast<uint32_t>(std::size(kOperations)));
++    for (uint32_t chapter = 1; chapter <= 8; ++chapter) {
++        Memory::Write32(kNextChapters + chapter * 8, chapter > 1 ? chapter - 1 : 0xFFFFFFFFu);
++        Memory::Write32(kNextChapters + chapter * 8 + 4, chapter < 8 ? chapter + 1 : 0xFFFFFFFFu);
++    }
++    WriteTitles(titles);
++    Memory::Write32(screen + kTitlesAt, titles);
++    WriteFloat(screen + kLastAt, static_cast<float>((std::size(kOperations) - 1) * kCardHeight));
++    s_list.open = true;
++    return true;
++}
++
++// Chooses a card at once, wherever the list was.
++void GoTo(uint32_t screen, uint32_t index, CpuContext* ctx) {
++    constexpr uint32_t kChoose = 0x8018A490u;
++    for (const uint32_t at : {kChosen, 0x1C38u, 0x1C3Cu, 0x1C40u, 0x1C44u, 0x1C48u, 0x1C4Cu, 0x1C54u}) {
++        Memory::Write32(screen + at, 0xFFFFFFFFu);
++    }
++    ctx->gpr[3] = screen;
++    ctx->gpr[4] = index;
++    ctx->gpr[5] = 1;
++    ctx->gpr[6] = 1;
++    InvokeIndirectCpu(kChoose, ctx);
++}
++
++void PlaySound(uint32_t sound, CpuContext* ctx) {
++    constexpr uint32_t kPlaySound = 0x80103838u;
++    ctx->gpr[3] = sound;
++    ctx->gpr[4] = 0;
++    InvokeIndirectCpu(kPlaySound, ctx);
++}
++
++bool HasButton() {
++    static const bool s_available = !Disc().empty();
++    return s_available && !Lobby::Playing();
++}
++
++// Second Opinion's file for one this game asks for, while its operation is being played.
++bool ReadTheirs(const std::string& path, Bytes& bytes) {
++    const std::string name = path.substr(path.find_last_of('/') + 1);
++    char number[8];
++    std::snprintf(number, sizeof number, "%X%02d", s_playing.chapter, s_playing.episode);
++    const fs::path operation = Disc() / "files" / "operation";
++    if (SameText(name, "OPE" + std::string(number) + ".DAT")) {
++        return ReadFile(operation / "data" / ("OPE" + std::string(number) + ".DAT"), bytes);
++    }
++    if (SameText(name, "ope" + std::string(number) + ".bm2")) {
++        // Both discs have the same languages, named in another way.
++        constexpr const char* kLanguages[][2] = {{"/fra/", "fr"}, {"/ger/", "ge"}, {"/ita/", "it"}, {"/spa/", "sp"}};
++        std::string language = "en";
++        for (const auto& [ours, theirs] : kLanguages) {
++            if (path.find(ours) != std::string::npos) {
++                language = theirs;
++            }
++        }
++        return ReadPacked(operation / ("msg_ope_" + language + ".pak"),
++                          "msg_ope/ope" + std::string(number) + ".bm2", bytes);
++    }
++    if (path.find("/hit/") != std::string::npos) {
++        return ReadFile(operation / "hit" / fs::path(name), bytes);
++    }
++    return false;
++}
++
++} // namespace
++
++std::span<const Operation> Operations() {
++    return kOperations;
++}
++
++bool Available() {
++    return !Disc().empty();
++}
++
++const Operation* Find(int chapter, int episode) {
++    const auto at = std::find_if(std::begin(kOperations), std::end(kOperations), [&](const Operation& operation) {
++        return operation.chapter == chapter && operation.episode == episode;
++    });
++    return at != std::end(kOperations) ? at : nullptr;
++}
++
++bool Begin(int chapter, int episode) {
++    End();
++    const auto record = Available() && Find(chapter, episode) ? ReadRecord(chapter, episode) : std::nullopt;
++    const uint32_t entry = kChapters + chapter * 8;
++    const uint32_t count = record ? Memory::Read32(entry + 4) : 0;
++    if (!record || count > kMostEpisodes || episode > static_cast<int>(kMostEpisodes)) {
++        RT_LOG(RT_TAG_MOD) << "Second Opinion: " << chapter << "-" << episode << " could not be read" << std::endl;
++        return false;
++    }
++    s_playing = {chapter, episode, {}};
++    Keep(entry, 8);
++    Keep(kRoomForEpisodes, kRoomForEpisodesSize);
++    Keep(kRoomForRecord, kRoomForRecordSize);
++    Keep(kAreaName, 4);
++    Keep(Memory::Read32(kProgress), Memory::Read32(kProgressSize));
++    // The areas are kept as AREA030A0000 and looked for as AREA030a0000: the same name until an episode 10,
++    // which New Blood does not have. Without them the camera is never set and the game stops.
++    if (Memory::Read32(kAreaName) == 0x78253032u) { // "x%02"
++        Memory::Write32(kAreaName, 0x58253032u); // "X%02"
++    }
++
++    // The chapter as it is, with this episode in its place.
++    const uint32_t episodes = Memory::Read32(entry);
++    for (uint32_t i = 0; i < kMostEpisodes * kEpisodeSize; i += 4) {
++        Memory::Write32(kRoomForEpisodes + i, i < count * kEpisodeSize ? Memory::Read32(episodes + i) : 0);
++    }
++    const uint32_t at = kRoomForEpisodes + (episode - 1) * kEpisodeSize;
++    Memory::Write32(at, kOperationKind);
++    Memory::Write32(at + 4, kParts);
++    Memory::Write32(at + 8, 2);
++    Memory::Write32(at + 0xC, kRoomForRecord);
++    WriteRecord(*record);
++    Memory::Write32(kParts, kPartSurgeon);
++    Memory::Write32(kParts + 4, 0);
++    Memory::Write32(kParts + 8, kPartOperation);
++    Memory::Write32(kParts + 12, 0);
++    Memory::Write32(entry, kRoomForEpisodes);
++    Memory::Write32(entry + 4, std::max(count, static_cast<uint32_t>(episode)));
++    RT_LOG(RT_TAG_MOD) << "Second Opinion: playing " << chapter << "-" << episode << std::endl;
++    return true;
++}
++
++void End() {
++    if (s_playing.chapter == 0) {
++        return;
++    }
++    const uint32_t progress = Memory::Read32(kProgress);
++    uint32_t changed = 0;
++    for (auto kept = s_playing.kept.rbegin(); kept != s_playing.kept.rend(); ++kept) {
++        for (uint32_t i = 0; i < kept->bytes.size(); ++i) {
++            changed += kept->address == progress && Memory::Read8(kept->address + i) != kept->bytes[i] ? 1 : 0;
++            Memory::Write8(kept->address + i, kept->bytes[i]);
++        }
++    }
++    s_playing = {};
++    RT_LOG(RT_TAG_MOD) << "Second Opinion: done, back to New Blood (" << changed
++                       << " bytes of the progress put back)" << std::endl;
++}
++
++bool ListOpen() {
++    return s_list.open;
++}
++
++void CloseList() {
++    if (!s_list.open) {
++        return;
++    }
++    s_list.open = false;
++    for (const Kept& kept : s_list.kept) {
++        for (uint32_t i = 0; i < kept.bytes.size(); ++i) {
++            Memory::Write8(kept.address + i, kept.bytes[i]);
++        }
++    }
++    if (const uint32_t screen = Screen(); screen != 0) {
++        Memory::Write32(screen + kTitlesAt, s_list.titles);
++        Memory::Write32(screen + kLastAt, s_list.last);
++    }
++    s_list.kept.clear();
++}
++
++// The episode screen waiting for a choice (r3 its work area). Before the game's own step the press on the
++// button is taken, so it does not also choose a card; after it, the list changes.
++void AfterEpisodeChoice(uint32_t screen, CpuContext* ctx) {
++    constexpr uint32_t kStay = 0xFFFFFFFFu;
++    constexpr uint32_t kChooseSound = 1;
++    if (!s_pressed) {
++        return;
++    }
++    s_pressed = false;
++    const uint32_t step = ctx->gpr[3];
++    if (step == kStay) {
++        const bool open = s_list.open;
++        s_list.chosen[open] = Memory::Read32(screen + kChosen);
++        if (open) {
++            CloseList();
++        }
++        if (open || OpenList(screen)) {
++            const uint32_t chosen = s_list.chosen[!open];
++            GoTo(screen, chosen < Memory::Read32(kListedCount) ? chosen : 0, ctx);
++            PlaySound(kChooseSound, ctx);
++            RT_LOG(RT_TAG_MOD) << "Second Opinion: its list is " << (s_list.open ? "open" : "closed") << std::endl;
++        }
++    }
++    ctx->gpr[3] = step;
++}
++
++// Whether the pointer (f1, f2) is on "Mode" (r3): each frame, before the screen looks at what is pressed.
++void RunModeTouched(uint32_t function, CpuContext* ctx) {
++    constexpr uint32_t kShown = 0x210u;
++    constexpr float kCentreX = 538.0f;
++    constexpr float kCentreY = 130.0f + kButtonBelow;
++    constexpr float kRadius = 42.0f;
++    const float x = static_cast<float>(ctx->fpr[1].d) - kCentreX;
++    const float y = static_cast<float>(ctx->fpr[2].d) - kCentreY;
++    const bool over =
++        HasButton() && (Memory::Read32(ctx->gpr[3] + kShown) & 2) != 0 && x * x + y * y <= kRadius * kRadius;
++    GuestFunctions::BaseTranslation(function)(ctx);
++    const uint32_t answer = ctx->gpr[3];
++    if (over && !s_over) {
++        PlaySound(0, ctx);
++        ctx->gpr[3] = answer;
++    }
++    s_over = over;
++    const uint32_t pressed = Memory::Read32(kButtonsPressed);
++    const uint32_t choose = Memory::Read32(kChooseButtons);
++    if (over && (pressed & choose) != 0) {
++        s_pressed = true;
++        Memory::Write32(kButtonsPressed, pressed & ~choose);
++    }
++}
++
++// Drawing "Mode" (r3): once more for the button.
++void RunModeDraw(uint32_t function, CpuContext* ctx) {
++    constexpr uint32_t kDrawText = 0x80156098u;
++    constexpr uint32_t kSetUpDrawing = 0x80151ED4u;
++    constexpr uint32_t kText = kListed + 55 * kListedSize + 0x10; // part of the last card, which is not read
++    // The steps of the screen with a score, which has its panel there.
++    constexpr uint32_t kStep = 0x1Cu;
++    constexpr uint32_t kStepScore = 0xF;
++    constexpr uint32_t kStepStart = 0x12;
++    const uint32_t mode = ctx->gpr[3];
++    GuestFunctions::BaseTranslation(function)(ctx);
++    const uint32_t screen = Screen();
++    const uint32_t step = screen != 0 ? Memory::Read32(screen + kStep) : kStepScore;
++    if (!HasButton() || (step >= kStepScore && step <= kStepStart)) {
++        return;
++    }
++    s_drawing = true;
++    s_drawn = false;
++    ctx->gpr[3] = mode;
++    GuestFunctions::BaseTranslation(function)(ctx);
++    s_drawing = false;
++    if (!s_drawn) {
++        return;
++    }
++    const Kept kept = Copy(kText, 4);
++    Memory::Write32(kText, s_list.open ? 0x534F0000u : 0x4E420000u); // "SO", "NB"
++    InvokeIndirectCpu(kSetUpDrawing, ctx);
++    ctx->gpr[3] = 0xFFE9A8FFu;
++    ctx->gpr[4] = kText;
++    ctx->fpr[1].d = s_drawnX + 28;
++    ctx->fpr[2].d = s_drawnY + 2;
++    ctx->fpr[3].d = ctx->fpr[4].d = ctx->fpr[5].d = 0;
++    InvokeIndirectCpu(kDrawText, ctx);
++    for (uint32_t i = 0; i < kept.bytes.size(); ++i) {
++        Memory::Write8(kText + i, kept.bytes[i]);
++    }
++}
++
++// Drawing a picture of a set (r3 how solid, r4 the set, r5 which, f1 and f2 where).
++void RunPicture(uint32_t function, CpuContext* ctx) {
++    constexpr uint32_t kDigits = 0x21;
++    constexpr uint32_t kDash = 0x2B;
++    constexpr double kDigitWidth = 12;
++    const uint32_t which = ctx->gpr[5];
++    if (s_drawing) {
++        constexpr uint32_t kRing = 0x2E;
++        constexpr uint32_t kRingTouched = 0x33;
++        constexpr uint32_t kTitle = 0x20;
++        constexpr uint32_t kTitleGlow = 0x71;
++        constexpr uint32_t kSingle = 0x6F;
++        constexpr uint32_t kTogether[] = {0x70, 0x8D};
++        ctx->fpr[2].d += kButtonBelow;
++        if (which == kRing) {
++            ctx->gpr[3] = 0xFF;
++            ctx->gpr[5] = s_over ? kRingTouched : kRing;
++        } else if (which == kRingTouched || which == kTitle || which == kTitleGlow) {
++            return;
++        } else if (which == kSingle || which == kTogether[0] || which == kTogether[1]) {
++            s_drawn = true;
++            s_drawnX = static_cast<float>(ctx->fpr[1].d);
++            s_drawnY = static_cast<float>(ctx->fpr[2].d);
++            return;
++        }
++    } else if (s_cardEpisode != 0 && !s_cardDash) {
++        s_cardDash = which == kDash;
++    } else if (s_cardEpisode != 0 && which == kDigits + s_cardEpisode) {
++        // The number of an episode is one picture; after the 9 come others, the dash first.
++        const uint32_t solid = ctx->gpr[3];
++        const uint32_t set = ctx->gpr[4];
++        const double x = ctx->fpr[1].d;
++        const double y = ctx->fpr[2].d;
++        const double z = ctx->fpr[3].d;
++        ctx->gpr[5] = kDigits + s_cardEpisode / 10;
++        const uint32_t second = kDigits + s_cardEpisode % 10;
++        GuestFunctions::BaseTranslation(function)(ctx);
++        ctx->gpr[3] = solid;
++        ctx->gpr[4] = set;
++        ctx->gpr[5] = second;
++        ctx->fpr[1].d = x + kDigitWidth;
++        ctx->fpr[2].d = y;
++        ctx->fpr[3].d = z;
++    }
++    GuestFunctions::BaseTranslation(function)(ctx);
++}
++
++// Drawing a card (r3 the screen's work area, r4 which).
++void RunCard(uint32_t function, CpuContext* ctx) {
++    const uint32_t index = ctx->gpr[4];
++    if (Asking() && index < std::size(kOperations) && kOperations[index].episode >= 10) {
++        s_cardEpisode = kOperations[index].episode;
++        s_cardDash = false;
++    }
++    GuestFunctions::BaseTranslation(function)(ctx);
++    s_cardEpisode = 0;
++}
++
++// Which flag of the progress says that an episode is open (r3 the chapter, r4 the episode).
++bool RunEpisodeFlag(CpuContext* ctx) {
++    if (!Asking()) {
++        return false;
++    }
++    ctx->gpr[3] = s_list.flag;
++    return true;
++}
++
++// Whether an episode has an operation, and so a score.
++bool RunHasScore(CpuContext* ctx) {
++    // Coming back, the screen asks before it shows what is new in the score. An episode that has one, with
++    // nothing new in it (see BackFromEpisode), takes the screen straight to the list.
++    constexpr uint32_t kStep = 0x1Cu;
++    constexpr uint32_t kStepNewScore = 0x16;
++    if (const uint32_t screen = Screen(); s_back && screen != 0 && Memory::Read32(screen + kStep) == kStepNewScore) {
++        s_back = false;
++        ctx->gpr[3] = 1;
++        return true;
++    }
++    if (!Asking()) {
++        return false;
++    }
++    ctx->gpr[3] = 0;
++    return true;
++}
++
++// Where a chapter (r3) and episode (r4) are in the list. The screen asks for the first of a chapter to go
++// to it, and here that is not always episode 1.
++bool RunFindListed(CpuContext* ctx) {
++    if (!Asking()) {
++        return false;
++    }
++    const int chapter = static_cast<int>(ctx->gpr[3]);
++    const int episode = static_cast<int>(ctx->gpr[4]);
++    const auto at = std::find_if(std::begin(kOperations), std::end(kOperations), [&](const Operation& operation) {
++        return operation.chapter == chapter && (operation.episode == episode || episode == 1);
++    });
++    ctx->gpr[3] = at != std::end(kOperations) ? static_cast<uint32_t>(at - std::begin(kOperations)) : 0xFFFFFFFFu;
++    return true;
++}
++
++// The episode screen setting itself up again after an episode (r3 its work area).
++void BackFromEpisode(uint32_t screen) {
++    constexpr uint32_t kScreenFlags = 0x2Cu;
++    constexpr uint32_t kFirstTime = 0x80000u;   // the episode had not been finished before
++    constexpr uint32_t kBetterScore = 0x1C59u;
++    s_back = s_playing.chapter != 0;
++    if (s_back) {
++        End();
++        Memory::Write32(screen + kScreenFlags, Memory::Read32(screen + kScreenFlags) & ~kFirstTime);
++        Memory::Write8(screen + kBetterScore, 0);
++    }
++}
++
++// Looking for a file in the packs in memory: r3 its path, r4 where its size goes, r5 which heap it goes
++// in; answers the file, or 0 when it has to be read from the disc.
++bool RunFindInPack(CpuContext* ctx) {
++    if (s_playing.chapter == 0) {
++        return false;
++    }
++    constexpr uint32_t kAllocateIn = 0x80154B88u; // r3 the size, r4 the heap
++    constexpr uint32_t kStoreCache = 0x801BAD24u;
++    const std::string path = GuestText(ctx->gpr[3]);
++    Bytes bytes;
++    if (!ReadTheirs(path, bytes) || bytes.empty()) {
++        return false;
++    }
++    const uint32_t sizeOut = ctx->gpr[4];
++    const uint32_t size = static_cast<uint32_t>(bytes.size());
++    ctx->gpr[3] = size;
++    ctx->gpr[4] = ctx->gpr[5];
++    InvokeIndirectCpu(kAllocateIn, ctx);
++    const uint32_t data = ctx->gpr[3];
++    if (data != 0) {
++        for (uint32_t i = 0; i < size; ++i) {
++            Memory::Write8(data + i, bytes[i]);
++        }
++        ctx->gpr[4] = size;
++        InvokeIndirectCpu(kStoreCache, ctx);
++        Memory::Write32(sizeOut, size);
++    }
++    ctx->gpr[3] = data;
++    RT_LOG(RT_TAG_MOD) << "Second Opinion: " << path << " (" << size << " bytes)" << std::endl;
++    return true;
++}
++
++// A message's arrow (r4 the command, its numbers at +0xC): Second Opinion says where and how it is
++// turned; New Blood, which one it is before that.
++void RunArrow(uint32_t function, CpuContext* ctx) {
++    constexpr uint32_t kNumbers = 0xCu;
++    const uint32_t command = ctx->gpr[4];
++    if (s_playing.chapter == 0) {
++        GuestFunctions::BaseTranslation(function)(ctx);
++        return;
++    }
++    const uint32_t theirs = Memory::Read32(command + kNumbers);
++    for (uint32_t i = 0; i < kArrowSize; ++i) {
++        // The first arrow, which is the one that the command to take it away means: a number like the
++        // others, and 0.
++        const uint8_t first = i == 1 ? 1 : 0;
++        Memory::Write8(kArrow + i, i < kTextNumberSize ? first : Memory::Read8(theirs + i - kTextNumberSize));
++    }
++    Memory::Write32(command + kNumbers, kArrow);
++    GuestFunctions::BaseTranslation(function)(ctx);
++    Memory::Write32(command + kNumbers, theirs);
++}
++
++// A message's voice (r4 the command): done at once, without a sound.
++bool RunVoice(CpuContext* ctx) {
++    constexpr uint32_t kDone = 0x10u;
++    if (s_playing.chapter == 0) {
++        return false;
++    }
++    Memory::Write32(ctx->gpr[4] + kDone, 1);
++    ctx->gpr[3] = 1;
++    return true;
++}
++
++} // namespace NewBloodSecondOpinion
++
++extern "C" void NewBloodTextArrow(CpuContext* ctx) {
++    NewBloodSecondOpinion::RunArrow(0x80177764u, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80177764, NewBloodTextArrow);
++
++extern "C" void NewBloodTextVoice(CpuContext* ctx) {
++    if (!NewBloodSecondOpinion::RunVoice(ctx)) {
++        GuestFunctions::BaseTranslation(0x801776C0u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801776C0, NewBloodTextVoice);
++
++extern "C" void NewBloodFindInPack(CpuContext* ctx) {
++    if (!NewBloodSecondOpinion::RunFindInPack(ctx)) {
++        GuestFunctions::BaseTranslation(0x8002BD48u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8002BD48, NewBloodFindInPack);
++
++extern "C" void NewBloodEpisodeFlag(CpuContext* ctx) {
++    if (!NewBloodSecondOpinion::RunEpisodeFlag(ctx)) {
++        GuestFunctions::BaseTranslation(0x80116D74u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80116D74, NewBloodEpisodeFlag);
++
++extern "C" void NewBloodEpisodeHasScore(CpuContext* ctx) {
++    if (!NewBloodSecondOpinion::RunHasScore(ctx)) {
++        GuestFunctions::BaseTranslation(0x80116C18u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80116C18, NewBloodEpisodeHasScore);
++
++extern "C" void NewBloodFindListed(CpuContext* ctx) {
++    if (!NewBloodSecondOpinion::RunFindListed(ctx)) {
++        GuestFunctions::BaseTranslation(0x80194C80u)(ctx);
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80194C80, NewBloodFindListed);
++
++extern "C" void NewBloodEpisodeBack(CpuContext* ctx) {
++    NewBloodSecondOpinion::BackFromEpisode(ctx->gpr[3]);
++    GuestFunctions::BaseTranslation(0x8018BAD0u)(ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8018BAD0, NewBloodEpisodeBack);
++
++extern "C" void NewBloodModeTouched(CpuContext* ctx) {
++    NewBloodSecondOpinion::RunModeTouched(0x80195E14u, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80195E14, NewBloodModeTouched);
++
++extern "C" void NewBloodModeDraw(CpuContext* ctx) {
++    NewBloodSecondOpinion::RunModeDraw(0x80196248u, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80196248, NewBloodModeDraw);
++
++extern "C" void NewBloodEpisodeCard(CpuContext* ctx) {
++    NewBloodSecondOpinion::RunCard(0x8018E62Cu, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 8018E62C, NewBloodEpisodeCard);
++
++extern "C" void NewBloodPicture(CpuContext* ctx) {
++    NewBloodSecondOpinion::RunPicture(0x800F911Cu, ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 800F911C, NewBloodPicture);

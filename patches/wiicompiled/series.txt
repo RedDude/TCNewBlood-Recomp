@@ -85,3 +85,4 @@ aurora-main aurora-wide-picture-band-pieces
 . test-bot
 . online-lockstep
 . online-lobby
+. new-blood-second-opinion
