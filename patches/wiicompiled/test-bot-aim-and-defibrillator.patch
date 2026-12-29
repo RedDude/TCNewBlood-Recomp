@@ -1,0 +1,157 @@
+diff --git a/runtime/include/bluetooth/test_bot.h b/runtime/include/bluetooth/test_bot.h
+index 114c42a..892a591 100644
+--- a/runtime/include/bluetooth/test_bot.h
++++ b/runtime/include/bluetooth/test_bot.h
+@@ -55,6 +55,9 @@ struct IncisionPoint {
+     bool gel = false, cut = false;
+ };
+ 
++// The defibrillator's paddles: put away, waiting for the push toward the patient, or on the chest.
++enum class Paddles { Away, Waiting, Placed };
++
+ // What the bot sees of the game before each frame.
+ struct Senses {
+     bool operating = false;    // the tools are out
+@@ -73,6 +76,9 @@ struct Senses {
+     bool membrane = false;
+     float membraneX = 0.0f, membraneY = 0.0f;
+     uint32_t membraneFor = 0;
++    Paddles paddles = Paddles::Away;
++    int gauge = 0;  // 0 to 1000; the shock is best between 830 and 870, and works from 800 to 900
++    bool gaugeRises = false;
+ };
+ 
+ // What the hands do in a frame, as a line of the input script says it (ScriptedFrame).
+@@ -224,7 +230,28 @@ private:
+         Rest(20 + Pick(40));
+     }
+ 
++    // The defibrillator: the push that puts the paddles on the chest, then the shock when the gauge gets
++    // to its mark. The gauge goes on for a few frames before the game sees the buttons.
++    void Shock(const Senses& senses) {
++        constexpr int kEarly = 795, kLate = 840;
++        m_asked = m_doing = "defibrillator";
++        if (senses.paddles == Paddles::Waiting) {
++            Press("P", 6);
++            Press("p", 6);
++            Rest(30);
++        } else if (senses.gaugeRises && senses.gauge >= kEarly && senses.gauge < kLate) {
++            Press("ZB", 6);
++            Rest(20);
++        } else {
++            Rest(1);
++        }
++    }
++
+     void Operate(const Senses& senses) {
++        if (senses.paddles != Paddles::Away) {
++            Shock(senses);
++            return;
++        }
+         // The pause menu opens and closes again, now and then.
+         if (Chance(1)) {
+             m_pausing = true;
+@@ -620,7 +647,13 @@ private:
+             Rest(30 + Pick(40));
+             Press("ZB", 6);
+             break;
+-        case Gesture::Rub:  // gel, over every place of the path
++        case Gesture::Rub:  // gel, over every place of the path; along an incision it is enough to pass over it
++            if (m_path.size() > 1) {
++                Move(m_path.front().first, m_path.front().second);
++                for (const auto& [x, y] : m_path) Move(x, y, "A", 6);
++                Press("A", 10);
++                break;
++            }
+             for (const auto& [x, y] : m_path) {
+                 Move(x, y);
+                 for (int i = 0; i <= 48; ++i) {
+diff --git a/runtime/include/bluetooth/test_bot_eyes.h b/runtime/include/bluetooth/test_bot_eyes.h
+index 9d32657..b40a2ce 100644
+--- a/runtime/include/bluetooth/test_bot_eyes.h
++++ b/runtime/include/bluetooth/test_bot_eyes.h
+@@ -11,7 +11,7 @@
+ //     put it (x, y on the 640x480 picture; +0x38 its angle, in radians from the vertical). The body
+ //     keeps its class at +8 (whose +0x10 is the size of its data) and its data at +0x10, with where it is
+ //     now for most types.
+-//   - A cut (0x1E) keeps its two ends at +0x18 and +0x24 of its data; a scratch (0x1B) starts with 1 while
++//   - A cut (0x1E) keeps its two ends, on the picture, at +0x18 and +0x24 of its data; a scratch (0x1B) starts with 1 while
+ //     a piece of bone is on it; a piece of bone (0xA0) has at +0x28 what was done with it, 0 at first, and
+ //     at +0x68 its place; a tumor (0x21), its step at +0x3C.
+ //   - A bone put out of line (0x9F) turns around the joint at its first three values, with its step at
+@@ -22,8 +22,8 @@
+ //   - The incision (type 0x30) is a list of points in the 3D scene: flags 2 with gel and 4 cut.
+ //   - A player's tools are 0x11E0 bytes from 0x8051E6B8: +4 a word for each tool, 0 when it can be used,
+ //     and +0xA4 the one in the hand. They are numbered from 1, clockwise from the top of the menu.
+-//   - 0x80518B78 is the scene's camera; the wounds' places are those of the one at 0x804F64E8, which
+-//     looks straight at the picture.
++//   - 0x80518B78 is the scene's camera, for what is kept in the 3D scene; 0x804F64E8 is the one the wounds
++//     were placed with. The script's places are on the picture already, however near the scene is seen.
+ //
+ // Lo que el bot de pruebas ve de la operación: las heridas que el guion del disco puso en el paciente, la
+ // incisión y las herramientas que deja usar. Solo lee la memoria del juego.
+@@ -82,14 +82,6 @@ inline Place Project(uint32_t camera, float x, float y, float z) {
+     return place;
+ }
+ 
+-// Where a wound at (x, y) is on the picture now.
+-inline Place OnPicture(float x, float y) {
+-    constexpr uint32_t kScene = 0x80518B78u, kStraight = 0x804F64E8u;
+-    const Place middle = Project(kStraight, 0.0f, 0.0f, 0.0f), one = Project(kStraight, 1.0f, 1.0f, 0.0f);
+-    if (one.x == middle.x || one.y == middle.y) return {x, y};
+-    return Project(kScene, (x - middle.x) / (one.x - middle.x), (y - middle.y) / (one.y - middle.y), 0.0f);
+-}
+-
+ inline bool Inside(float x, float y) { return x > 20.0f && x < 620.0f && y > 20.0f && y < 460.0f; }
+ 
+ inline void SeeIncision(uint32_t curve, TestBot::Senses& senses) {
+@@ -167,23 +159,22 @@ inline void SeeWound(uint32_t wound, TestBot::Senses& senses) {
+         seen.step = Memory::Read32(data + 0x68u) == 1 ? 0 : -1;
+         seen.ready = seen.step == 0;
+     }
+-    const Place place = OnPicture(x, y);
+-    seen.x = place.x;
+-    seen.y = place.y;
++    seen.x = x;
++    seen.y = y;
+     constexpr float kHalf = 42.0f;
+     const float angle = Float(wound + 0x38u), acrossX = -std::sin(angle) * kHalf, acrossY = std::cos(angle) * kHalf;
+     Place from{x - acrossX, y - acrossY}, to{x + acrossX, y + acrossY};
+-    if (type == kCut) {
+-        from = {Float(data + 0x18u), Float(data + 0x1Cu)};
+-        to = {Float(data + 0x24u), Float(data + 0x28u)};
+-    }
+     if (type == TestBot::kBentBone) {
+         from = {x, y};
+         to = straight;
+     }
+-    from = OnPicture(from.x, from.y);
+-    to = OnPicture(to.x, to.y);
+-    if (type == kOpen) {  // on the picture already
++    if (type == kCut) {
++        from = {Float(data + 0x18u), Float(data + 0x1Cu)};
++        to = {Float(data + 0x24u), Float(data + 0x28u)};
++        seen.x = (from.x + to.x) / 2;
++        seen.y = (from.y + to.y) / 2;
++    }
++    if (type == kOpen) {
+         from = {Float(data), Float(data + 4)};
+         to = {Float(data + 0xCu), Float(data + 0x10u)};
+         seen.x = (from.x + to.x) / 2;
+@@ -211,6 +202,16 @@ inline void SeeOperation(uint32_t player, TestBot::Senses& senses) {
+     if (const uint32_t set = Memory::Read32(kBottles + 4); set < kMostSets) {
+         senses.medicines = static_cast<int>(std::min(Memory::Read32(kSets + set * 0x18u), kMostBottles));
+     }
++    // The defibrillator, the tool 12 that the script puts in both hands: +0x10F0 its flags (1 while it does
++    // not answer), +0x10F4 1 once the paddles are on the chest, and then +0x1100 its gauge, 0 to 1000 and
++    // back, with +0x1104 which way it goes.
++    constexpr uint32_t kDefibrillator = 12;
++    if (Memory::Read32(kTools + 0xC0u) == kDefibrillator && Memory::Read32(tools + 4 + kDefibrillator * 4) == 0 &&
++        (Memory::Read32(kTools + 0x10F0u) & 1u) == 0) {
++        senses.paddles = Memory::Read32(kTools + 0x10F4u) == 0 ? TestBot::Paddles::Waiting : TestBot::Paddles::Placed;
++        senses.gauge = static_cast<int>(Memory::Read32(kTools + 0x1100u));
++        senses.gaugeRises = static_cast<int>(Memory::Read32(kTools + 0x1104u)) > 0;
++    }
+     if (!IsPointer(manager)) return;
+     const uint32_t wounds = Memory::Read32(manager + 8);
+     if (!IsPointer(wounds)) return;

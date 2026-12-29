@@ -7,6 +7,7 @@
 //   chooseDisc     ask for a disc image and prepare it: play.ps1 -NoStart -Disc <image>. Second
 //                  Opinion's is only extracted, for its operations in New Blood
 //   play           prepare (quick when nothing changed), then start the game in Game\NewBlood
+//   online         the same, and the game opens in the waiting room (StartOnline)
 //   prepare, rebuild, cancel
 //   setOption      write one setting to UserData\Config.toml (kOptions)
 //   resetOptions   every setting back to the original game
@@ -181,12 +182,12 @@ void WriteText(const fs::path& path, const std::string& text) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The discs. play.ps1 builds New Blood's; Second Opinion's European one is only read by New Blood, for
-// its operations. UserData\discs.txt, written by play.ps1, has one "<ID> = <disc image or folder>"
+// The discs. play.ps1 builds New Blood's; Second Opinion's, European or USA, is only read by New Blood,
+// for its operations. UserData\discs.txt, written by play.ps1, has one "<ID> = <disc image or folder>"
 // line for each disc chosen so far.
 
 const wchar_t* const kNewBlood = L"RK2P01";
-const wchar_t* const kSecondOpinion = L"RKDP01";
+const wchar_t* const kSecondOpinion[] = {L"RKDP01", L"RKDEEB"};  // play.ps1 $secondOpinionIds
 
 fs::path DiscListPath() { return UserData() / L"discs.txt"; }
 // Where play.ps1 leaves the game ($discInfo Name and Exe).
@@ -223,10 +224,9 @@ std::wstring DiscIdOf(const fs::path& folder) {
 
 // Second Opinion's disc is ready for New Blood to read: the folder that was chosen, or what play.ps1
 // extracted from the image.
-bool HasSecondOpinion(const DiscList& discs) {
-    const auto found = discs.entries.find(kSecondOpinion);
-    return found != discs.entries.end() &&
-           (DiscIdOf(found->second) == kSecondOpinion || DiscIdOf(Root() / L"Disc" / kSecondOpinion) == kSecondOpinion);
+bool HasSecondOpinion(const DiscList& discs, const wchar_t* id) {
+    const auto found = discs.entries.find(id);
+    return found != discs.entries.end() && (DiscIdOf(found->second) == id || DiscIdOf(Root() / L"Disc" / id) == id);
 }
 
 // The game is prepared once play.ps1 has built it and written built-from.txt. Whether it is
@@ -919,8 +919,14 @@ bool StartedByRecompLauncher() {
     return GetEnvironmentVariableW(L"RECOMPLAUNCHER", value, 8) > 0 && std::wstring(value) == L"1";
 }
 
+// What the Online screen asked for, as the game reads it from NB_LOBBY (bluetooth/lobby.h):
+// "direct:host:<port>" creates a room and "direct:<address>:<port>" joins one. Empty for a usual start.
+std::wstring g_room;
+
 void StartGame() {
     if (!DiscList::Load().HasGame()) return;
+    // Null takes it away, so that a usual start never opens a room.
+    SetEnvironmentVariableW(L"NB_LOBBY", g_room.empty() ? nullptr : g_room.c_str());
     const fs::path exe = GameExe();
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
@@ -1264,6 +1270,40 @@ const wchar_t* CurrentStatus() {
     return DiscList::Load().HasGame() && IsBuilt() ? L"ready" : L"notPrepared";
 }
 
+// The Online screen: the name, address and port of [online] in Config.toml, the same ones the game's
+// lobby (F10 > Online) reads and writes.
+constexpr int kOnlinePort = 27500;
+
+std::wstring OnlineJson(const ConfigFile& config) {
+    const auto text = [&](const char* key) { return JsonString(Wide(config.Get("online", key).value_or(""))); };
+    return L"{\"name\":" + text("name") + L",\"address\":" + text("address") + L",\"port\":" +
+           JsonString(Wide(config.Get("online", "port").value_or(std::to_string(kOnlinePort)))) + L"}";
+}
+
+// Keeps what was typed and starts the game in the room. The page checks the address before; here only what
+// could not be one is refused.
+void StartOnline(bool hosts, const std::wstring& typedName, const std::string& address, const std::string& typedPort) {
+    const int port = std::atoi(typedPort.c_str());
+    if (port < 1 || port > 65535) return;
+    if (!hosts && (address.empty() || address.size() > 21 ||
+                   address.find_first_not_of("0123456789.:") != std::string::npos)) return;
+    // The game keeps 23 bytes of the name. Without what TOML would need escaped, or take for a comment.
+    std::string name;
+    for (const wchar_t c : typedName) {
+        if (c < L' ' || c == L'"' || c == L'\\' || c == L'#' || (c >= 0xD800 && c <= 0xDFFF)) continue;
+        const std::string bytes = Utf8(std::wstring(1, c));
+        if (name.size() + bytes.size() > 23) break;
+        name += bytes;
+    }
+    ConfigFile config = ConfigFile::Load();
+    config.Set("online", "name", "\"" + name + "\"");
+    if (hosts) config.Set("online", "port", std::to_string(port));
+    else config.Set("online", "address", "\"" + address + "\"");
+    config.Save();
+    g_room = hosts ? L"direct:host:" + std::to_wstring(port) : L"direct:" + Wide(address);
+    StartPreparation(true, L"");
+}
+
 std::wstring StateJson() {
     const ConfigFile config = ConfigFile::Load();
     const DiscList discs = DiscList::Load();
@@ -1271,7 +1311,9 @@ std::wstring StateJson() {
     json << L"{\"type\":\"state\",\"status\":\"" << CurrentStatus() << L"\",\"current\":"
          << (discs.HasGame() ? JsonString(kNewBlood) : L"null") << L",\"discs\":{";
     // "built" is what the page calls ready: the game compiled, or Second Opinion's operations in it.
-    const std::pair<const wchar_t*, bool> shown[] = {{kNewBlood, IsBuilt()}, {kSecondOpinion, HasSecondOpinion(discs)}};
+    const std::pair<const wchar_t*, bool> shown[] = {{kNewBlood, IsBuilt()},
+                                                        {kSecondOpinion[0], HasSecondOpinion(discs, kSecondOpinion[0])},
+                                                        {kSecondOpinion[1], HasSecondOpinion(discs, kSecondOpinion[1])}};
     for (const auto& [id, built] : shown) {
         json << (id == kNewBlood ? L"" : L",") << L"\"" << id << L"\":";
         const auto found = discs.entries.find(id);
@@ -1287,7 +1329,8 @@ std::wstring StateJson() {
     for (const auto& option : Options()) json << L",\"" << Wide(option.page) << L"\":" << JsonString(Wide(PageChoice(option, config)));
     const auto [bluetooth, paired] = WiiRemoteState();
     json << L"},\"controls\":" << ControlsJson(config) << L",\"wii\":{\"bluetooth\":" << (bluetooth ? L"true" : L"false")
-         << L",\"paired\":" << (paired ? L"true" : L"false") << L"}}";
+         << L",\"paired\":" << (paired ? L"true" : L"false")
+         << L"},\"online\":" << OnlineJson(config) << L"}";
     return json.str();
 }
 
@@ -1312,7 +1355,7 @@ void ChooseDisc() {
     dialog.lpstrFilter = L"Wii disc image (*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz)\0*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz\0All files\0*.*\0";
     dialog.lpstrFile = file;
     dialog.nMaxFile = static_cast<DWORD>(std::size(file));
-    dialog.lpstrTitle = L"Trauma Center: New Blood (RK2P01), Second Opinion (RKDP01)";
+    dialog.lpstrTitle = L"Trauma Center: New Blood (RK2P01), Second Opinion (RKDP01, RKDEEB)";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&dialog)) PrepareDisc(file);
 }
@@ -1422,7 +1465,12 @@ void OnPageMessage(const std::wstring& json) {
         // A new version is downloading: the launcher closes soon, so nothing starts.
         if (g_updating) return;
         if (!DiscList::Load().HasGame()) { ChooseDisc(); return; }
+        g_room.clear();
         StartPreparation(cmd == L"play", L"");
+    } else if (cmd == L"online") {
+        if (g_updating || g_prep.running) return;
+        if (!DiscList::Load().HasGame()) { ChooseDisc(); return; }
+        StartOnline(message[L"mode"] == L"create", message[L"name"], Utf8(message[L"address"]), Utf8(message[L"port"]));
     } else if (cmd == L"rebuild") {
         if (!g_updating && DiscList::Load().HasGame()) StartPreparation(false, L"-Rebuild");
     } else if (cmd == L"cancel") {

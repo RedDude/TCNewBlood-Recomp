@@ -29,8 +29,8 @@ of `host/launcher.cpp`. To prepare the game the program runs `play.ps1 -NoStart`
 `play.cmd` always ran, hidden, and turns its lines into the three steps on the page.
 
 **The discs.** The package builds only New Blood's (`RK2P01`): `play.ps1` extracts it to `Disc\RK2P01`
-and builds it into `Game\NewBlood`. Second Opinion's European disc (`RKDP01`) is optional: it is only
-extracted, to `Disc\RKDP01`, and `[paths] second_opinion_root` in `Config.toml` tells New Blood where to
+and builds it into `Game\NewBlood`. Second Opinion's disc, European (`RKDP01`) or USA
+(`RKDEEB`), is optional: it is only extracted, to `Disc\<its ID>`, and `[paths] second_opinion_root` in `Config.toml` tells New Blood where to
 read its operations. Any other disc is refused. *Discs* shows both, and `UserData\discs.txt` remembers
 them. A disc image can also be dropped on the window: the page takes the drop and sends the file with its message
 (`postMessageWithAdditionalObjects`), and the program reads its path. Left to WebView2, a dropped
@@ -45,6 +45,10 @@ disc's own choice of five.
 **Mods.** Their own screen: the start-up skips and the story ones,
 the same switches as F10 > Mods inside the game ([docs/QUALITY_OF_LIFE.md](../docs/QUALITY_OF_LIFE.md)).
 All start off.
+
+**Online.** Your name, and a port to create a game or an address to join one. A waiting room opens and, when
+both are there, the game starts online; the operation is chosen in the game's own menus
+([docs/ONLINE_PLAY.md](../docs/ONLINE_PLAY.md)). They are kept in `[online]` in `Config.toml`, which the game shares.
 
 **Wii Remote.** *How you play: WII REMOTE* turns on real Wii Remotes (`[controller] wii_remotes`);
 the controls screen then pairs one with Windows the way the game does (Bluetooth inquiry, the PIN
@@ -90,8 +94,8 @@ lista está al principio de `web/launcher.js` y de `host/launcher.cpp`. Para pre
 programa corre `play.ps1 -NoStart`, oculto, y convierte sus líneas en los tres pasos de la página.
 
 **Los discos.** El paquete compila solo el de New Blood (`RK2P01`): `play.ps1` lo extrae a
-`Disc\RK2P01` y lo compila en `Game\NewBlood`. El disco europeo de Second Opinion (`RKDP01`) es
-opcional: solo se extrae, a `Disc\RKDP01`, y `[paths] second_opinion_root` en `Config.toml` le dice a New
+`Disc\RK2P01` y lo compila en `Game\NewBlood`. El disco de Second Opinion, europeo (`RKDP01`) o de
+EE. UU. (`RKDEEB`), es opcional: solo se extrae, a `Disc\<su ID>`, y `[paths] second_opinion_root` en `Config.toml` le dice a New
 Blood dónde leer sus cirugías. Cualquier otro disco se rechaza. *Discos* muestra los dos, y
 `UserData\discs.txt` los recuerda. También se puede soltar una imagen del
 disco sobre la ventana: la página recibe el archivo y lo manda con su mensaje
@@ -106,6 +110,11 @@ idioma del juego es uno de los cinco que trae el disco.
 **Mods.** Tienen su propia pantalla: los saltos del arranque y los de la historia,
 las mismas casillas que F10 > Mods dentro del juego. Todos empiezan
 apagados.
+
+**En línea.** Tu nombre, y un puerto para crear una partida o una dirección para entrar a una. Se abre una
+sala de espera y, cuando están los dos, el juego empieza en línea; la operación se elige en los menús del
+propio juego. Se guardan en `[online]` en
+`Config.toml`, que comparte con el juego.
 
 **Wii Remote.** *Cómo se juega: WII REMOTE* activa los Wii Remote reales; la pantalla de controles
 empareja uno con Windows como lo hace el juego. Emparejado con el botón rojo SYNC, Windows lo

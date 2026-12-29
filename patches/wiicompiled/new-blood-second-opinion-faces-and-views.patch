@@ -1,0 +1,283 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index b44cfe4..e8aba49 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -15,8 +15,11 @@
+ //   - Its messages have commands inside. New Blood's arrow takes one more number, which of the arrows it
+ //     is, so it gets it; and the voices are not on this disc, so they are left out: the same numbers are
+ //     other people's lines here.
++//   - Its messages show who is speaking: a character and an expression, which the game looks up in a table of
++//     pictures. This game's has others: the same numbers are other people, or nobody, and a message waits for
++//     a picture without a name for ever. So Second Opinion's table takes its place.
+ //   - Files are first looked for in the packs in memory (0x8002BD48). That search answers with Second
+-//     Opinion's for the script, the messages and the shapes.
++//     Opinion's for the script, the messages, the shapes and those pictures.
+ // When it ends, the table goes back to how it was, and so does the progress: the score belongs to an
+ // operation this game does not have.
+ //
+@@ -61,55 +64,56 @@ namespace {
+ namespace fs = std::filesystem;
+ using Bytes = std::vector<uint8_t>;
+ 
+-// Chapter 0 (the tutorial and the extra patients of 4-2 and 5-3) is left out.
++// Chapter 0 (the tutorial and the extra patients of 4-2 and 5-3) is left out. The titles are the ones of its
++// English episode screen, where they are pictures.
+ constexpr Operation kOperations[] = {
+-    {1, 1, "Glass in the arm"},
+-    {1, 2, "Stomach tumour"},
+-    {1, 3, "Pancreas tumours"},
+-    {1, 5, "Polyps in the throat"},
+-    {1, 6, "Small intestine tumours"},
+-    {1, 8, "Car accident"},
+-    {2, 1, "Blood clots"},
+-    {2, 3, "Training"},
+-    {2, 4, "Aneurysms"},
+-    {2, 6, "Bleeding lung"},
+-    {2, 9, "Lung, second operation"},
+-    {2, 11, "Heart valve"},
+-    {3, 2, "Kyriaki"},
+-    {3, 4, "Deftera"},
+-    {3, 6, "The bomb"},
+-    {3, 8, "Fluid in the lungs"},
+-    {3, 10, "Unknown infection"},
+-    {4, 2, "Tetarti, samples"},
+-    {4, 4, "Tetarti, the serum"},
+-    {4, 6, "Pempti"},
+-    {4, 7, "First puzzle"},
+-    {4, 8, "Pempti, new treatment"},
+-    {4, 9, "Second puzzle"},
+-    {4, 10, "Pempti, the laser"},
+-    {5, 2, "Kyriaki, several patients"},
+-    {5, 3, "Triti"},
+-    {5, 4, "Tetarti, mutated"},
+-    {5, 6, "Paraskevi"},
+-    {5, 8, "Unknown infection"},
+-    {5, 9, "Unknown infection in the heart"},
+-    {6, 3, "Tetarti returns"},
+-    {6, 4, "Kyriaki and Paraskevi"},
+-    {6, 6, "Pempti returns"},
+-    {6, 7, "Several patients"},
+-    {6, 8, "Savato"},
+-    {7, 1, "Broken arm"},
+-    {7, 2, "Unusual tumour"},
+-    {7, 3, "Poor light"},
+-    {7, 4, "Kidney transplant"},
+-    {7, 5, "Kyriaki, as instructed"},
+-    {8, 1, "X: Kyriaki"},
+-    {8, 2, "X: Deftera"},
+-    {8, 3, "X: Triti"},
+-    {8, 4, "X: Tetarti"},
+-    {8, 5, "X: Pempti"},
+-    {8, 6, "X: Paraskevi"},
+-    {8, 7, "X: Savato"},
++    {1, 1, "Standard Procedure"},
++    {1, 2, "Learning the Ropes"},
++    {1, 3, "A Farewell"},
++    {1, 5, "Singing the Blues"},
++    {1, 6, "A Real Doctor"},
++    {1, 8, "Life or Death"},
++    {2, 1, "Dormant Ability"},
++    {2, 3, "Striving for Asclepius"},
++    {2, 4, "Awakening"},
++    {2, 6, "Just Let Me Die"},
++    {2, 9, "Please Let Me Live"},
++    {2, 11, "For the Greater Good"},
++    {3, 2, "GUILT"},
++    {3, 4, "Something Precious"},
++    {3, 6, "An Explosive Patient"},
++    {3, 8, "Caduceus on a Plane"},
++    {3, 10, "Pandora's Box"},
++    {4, 2, "Race for the Cure"},
++    {4, 4, "Stepping Up"},
++    {4, 6, "The First Step"},
++    {4, 7, "Medical Research"},
++    {4, 8, "The Next Step"},
++    {4, 9, "Progress"},
++    {4, 10, "Prolonged Struggle"},
++    {5, 2, "Under the Knife"},
++    {5, 3, "Shifting GUILT"},
++    {5, 4, "GUILT Evolves"},
++    {5, 6, "Infection"},
++    {5, 8, "A Devil"},
++    {5, 9, "Death Awaits All"},
++    {6, 3, "Relapse"},
++    {6, 4, "Second Opinion"},
++    {6, 6, "The Future of GUILT"},
++    {6, 7, "Fallen Heroes"},
++    {6, 8, "Vulnerability"},
++    {7, 1, "From Overseas"},
++    {7, 2, "Miracle"},
++    {7, 3, "Pursuit"},
++    {7, 4, "Transplant"},
++    {7, 5, "Sayonara"},
++    {8, 1, "X1: Kyriaki"},
++    {8, 2, "X2: Deftera"},
++    {8, 3, "X3: Triti"},
++    {8, 4, "X4: Tetarti"},
++    {8, 5, "X5: Pempti"},
++    {8, 6, "X6: Paraskevi"},
++    {8, 7, "X7: Savato"},
+ };
+ 
+ // ---------------------------------------------------------------- Second Opinion's disc
+@@ -271,6 +275,16 @@ constexpr uint32_t kProgress = 0x80603180u;
+ constexpr uint32_t kProgressSize = 0x80603184u;
+ static_assert(kRecordSize + 2 * 8 <= kRoomForRecordSize && kMostEpisodes * kEpisodeSize + kArrowSize <= kRoomForEpisodesSize);
+ 
++// Who speaks in the messages: for each character, a table of expressions, each with the path of its picture.
++constexpr uint32_t kFaces = 0x803FBD98u;
++constexpr uint32_t kFaceTables = 0x803FAD98u;
++constexpr uint32_t kFaceCharacters = 64;
++constexpr uint32_t kFaceExpressions = 16;
++constexpr uint32_t kFacePaths = 0x803AD4C4u; // one after another, all the same size, up to character 63
++constexpr uint32_t kFacePathSize = 28;       // "/sprite/bustup/chr01_01.tpx"
++constexpr uint32_t kFacePathCount = 201;
++constexpr const char* kFaceFolder = "/sprite/bustup/";
++
+ struct Kept {
+     uint32_t address = 0;
+     Bytes bytes;
+@@ -334,6 +348,91 @@ void WriteRecord(const Record& record) {
+     }
+ }
+ 
++// The path of each picture in Second Opinion's table: by character, by expression. Its table is found by its
++// first picture, chr01_01, which only that table names; so it serves for both discs.
++using Faces = std::vector<std::array<std::string, kFaceExpressions>>;
++Faces ReadFaces() {
++    constexpr uint32_t kFirstCharacter = 1;
++    Bytes dol;
++    if (!ReadFile(Disc() / "sys" / "main.dol", dol) || dol.size() < 0x100) {
++        return {};
++    }
++    const auto word = [&](uint32_t address) -> uint32_t {
++        const auto at = InDol(dol, address, 4);
++        return at ? Big32(&dol[*at]) : 0;
++    };
++    // The address of the word that holds a value, or 0.
++    const auto pointerTo = [&](uint32_t value) -> uint32_t {
++        for (int i = 0; i < 18; ++i) {
++            const uint32_t offset = Big32(&dol[i * 4]);
++            const uint32_t length = Big32(&dol[0x90 + i * 4]);
++            for (uint32_t at = 0; at + 4 <= length && uint64_t{offset} + at + 4 <= dol.size(); at += 4) {
++                if (Big32(&dol[offset + at]) == value) {
++                    return Big32(&dol[0x48 + i * 4]) + at;
++                }
++            }
++        }
++        return 0;
++    };
++    const std::string first = std::string(kFaceFolder) + "chr01_01.tpx";
++    const auto found = std::search(dol.begin(), dol.end(), first.begin(), first.end());
++    uint32_t path = 0;
++    for (int i = 0; i < 18 && found != dol.end(); ++i) {
++        const uint32_t offset = Big32(&dol[i * 4]);
++        const auto at = static_cast<uint32_t>(found - dol.begin());
++        if (at >= offset && at < offset + Big32(&dol[0x90 + i * 4])) {
++            path = Big32(&dol[0x48 + i * 4]) + (at - offset);
++        }
++    }
++    const uint32_t expression = path != 0 ? pointerTo(path) : 0; // the character's second, after an empty one
++    const uint32_t character = expression != 0 ? pointerTo(expression - 4) : 0;
++    if (character == 0) {
++        return {};
++    }
++    Faces faces(kFaceCharacters);
++    for (uint32_t i = kFirstCharacter; i < kFaceCharacters; ++i) {
++        const uint32_t expressions = word(character + (i - kFirstCharacter) * 4);
++        if (expressions == 0) {
++            break;
++        }
++        for (uint32_t j = 0; j < kFaceExpressions; ++j) {
++            const auto at = InDol(dol, word(expressions + j * 4), kFacePathSize);
++            if (at && dol[*at + kFacePathSize - 1] == 0) {
++                const std::string text(reinterpret_cast<const char*>(&dol[*at]), kFacePathSize - 1);
++                faces[i][j] = text.starts_with(kFaceFolder) ? text : std::string{};
++            }
++        }
++    }
++    return faces;
++}
++
++// Puts them in this game's table. What Second Opinion does not have there is never left empty: a message
++// that asks for it would not go on.
++void WriteFaces(const Faces& faces) {
++    uint32_t path = kFacePaths;
++    uint32_t someone = 0;
++    for (uint32_t i = 1; i < faces.size(); ++i) {
++        std::array<uint32_t, kFaceExpressions> at{};
++        uint32_t same = 0;
++        for (uint32_t j = 0; j < kFaceExpressions; ++j) {
++            if (faces[i][j].size() + 1 != kFacePathSize || path == kFacePaths + kFacePathCount * kFacePathSize) {
++                continue;
++            }
++            at[j] = path;
++            same = same == 0 ? path : same;
++            for (const char c : faces[i][j]) {
++                Memory::Write8(path++, static_cast<uint8_t>(c));
++            }
++            Memory::Write8(path++, 0);
++        }
++        someone = someone == 0 ? same : someone;
++        for (uint32_t j = 1; j < kFaceExpressions; ++j) {
++            Memory::Write32(kFaceTables + (i * kFaceExpressions + j) * 4,
++                            at[j] != 0 ? at[j] : same != 0 ? same : someone);
++        }
++    }
++}
++
+ std::string GuestText(uint32_t at) {
+     std::string text;
+     for (int i = 0; i < 256 && at != 0; ++i, ++at) {
+@@ -507,6 +606,24 @@ bool HasButton() {
+     return s_available && !Lobby::Playing();
+ }
+ 
++// The shapes of the body in 1-1, with one view more. A file has a word, "MHD1", three words, how many views
++// and the views: what each is, 0, three words, its camera, its shape and some points (the first has five). New Blood's own 1-1 looks at the
++// body from another place when it comes back to it, a rule written with those numbers (0x801242B0), and that
++// view is the fifth of its file. Second Opinion's has four, and without a camera the picture went black and
++// the game closed. Here it is the first one again: Second Opinion comes back to the same place.
++bool AddSecondView(Bytes& bytes) {
++    constexpr size_t kCount = 0x14, kViews = 0x18, kViewSize = 4980;
++    constexpr uint8_t kTheirs = 4, kSecondTime = 3;
++    if (bytes.size() < kViews + kTheirs * kViewSize || Big32(&bytes[kCount]) != kTheirs) {
++        return false;
++    }
++    Bytes view(bytes.begin() + kViews, bytes.begin() + kViews + kViewSize);
++    view[3] = kSecondTime;
++    bytes.insert(bytes.end(), view.begin(), view.end());
++    bytes[kCount + 3] = kTheirs + 1;
++    return true;
++}
++
+ // Second Opinion's file for one this game asks for, while its operation is being played.
+ bool ReadTheirs(const std::string& path, Bytes& bytes) {
+     const std::string name = path.substr(path.find_last_of('/') + 1);
+@@ -531,7 +648,11 @@ bool ReadTheirs(const std::string& path, Bytes& bytes) {
+                           "msg_ope/ope" + std::string(number) + ".bm2", bytes);
+     }
+     if (path.find("/hit/") != std::string::npos) {
+-        return ReadFile(operation / "hit" / fs::path(name), bytes);
++        return ReadFile(operation / "hit" / fs::path(name), bytes) &&
++               (!SameText(name, "AREA101_A0.hit") || AddSecondView(bytes));
++    }
++    if (path.find(kFaceFolder) != std::string::npos) {
++        return ReadFile(Disc() / "files" / "sprite" / "bustup" / fs::path(name), bytes);
+     }
+     return false;
+ }
+@@ -568,6 +689,13 @@ bool Begin(int chapter, int episode) {
+     Keep(kRoomForRecord, kRoomForRecordSize);
+     Keep(kAreaName, 4);
+     Keep(Memory::Read32(kProgress), Memory::Read32(kProgressSize));
++    if (const Faces faces = ReadFaces(); !faces.empty() && Memory::Read32(kFaces + 4) == kFaceTables + kFaceExpressions * 4) {
++        Keep(kFaceTables, kFaceCharacters * kFaceExpressions * 4);
++        Keep(kFacePaths, kFacePathCount * kFacePathSize);
++        WriteFaces(faces);
++    } else {
++        RT_LOG(RT_TAG_MOD) << "Second Opinion: who speaks in its messages could not be read" << std::endl;
++    }
+     // The areas are kept as AREA030A0000 and looked for as AREA030a0000: the same name until an episode 10,
+     // which New Blood does not have. Without them the camera is never set and the game stops.
+     if (Memory::Read32(kAreaName) == 0x78253032u) { // "x%02"

@@ -1,0 +1,129 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_quick_start.cpp b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+index 9d8cae1..6c72120 100644
+--- a/runtime/src/hle/game_mods/new_blood_quick_start.cpp
++++ b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+@@ -469,7 +469,7 @@ void DrawSettings() {
+         ImGui::TextDisabled("Finishing it counts as in the normal game; saving is still up to you.");
+     }
+     if (!NewBloodSecondOpinion::Available()) {
+-        ImGui::TextDisabled("With Second Opinion's European disc in the launcher too, its operations are listed here.");
++        ImGui::TextDisabled("With Second Opinion's disc in the launcher too, its operations are listed here.");
+     }
+ }
+ 
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index 82b4d2c..b44cfe4 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -1,7 +1,8 @@
+ // Trauma Center: New Blood, European disc (RK2P01): the operations of Trauma Center: Second Opinion,
+-// European disc (RKDP01), played with New Blood's engine, so one or two surgeons can do them. They are
+-// chosen in the episode screen, with a button under "Mode", or in F10 > Mods > Quick start. Nothing of Second Opinion comes with this file: it is read from the
+-// player's own disc, extracted next to New Blood's (Disc/RKDP01, where the launcher leaves it) or in
++// European (RKDP01) or USA disc (RKDEEB), played with New Blood's engine, so one or two surgeons can do
++// them. They are chosen in the episode screen, with a button under "Mode", or in F10 > Mods > Quick start.
++// Nothing of Second Opinion comes with this file: it is read from the player's own disc, extracted next to
++// New Blood's (Disc/<its ID>, where the launcher leaves it) or in
+ //   [paths] second_opinion_root = "<the folder with sys and files>"
+ //
+ // Both games share their engine. An operation is a script (operation/data/OPE<chapter><episode>.DAT), its
+@@ -26,7 +27,7 @@
+ //     the list is Second Opinion's, all of them are open and none has a score.
+ //   - The button is the one of "Mode" drawn again further down, with other letters.
+ //
+-// Las operaciones de Second Opinion (disco europeo) con el motor de New Blood, para uno o dos cirujanos.
++// Las operaciones de Second Opinion (disco europeo o de EE. UU.) con el motor de New Blood, para uno o dos cirujanos.
+ // Se leen del disco del propio jugador; aquí no viene nada de él. Mientras dura una, conserva su número
+ // original, sus reglas se ponen en la tabla de episodios y sus archivos responden a la búsqueda del juego.
+ // Al terminar, la tabla y el progreso vuelven a como estaban.
+@@ -123,10 +124,25 @@ bool ReadFile(const fs::path& path, Bytes& bytes) {
+            static_cast<bool>(file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
+ }
+ 
+-bool IsSecondOpinion(const fs::path& root) {
++// The two discs hold the same operations. The USA one is only in English.
++struct Build {
++    const char* id;
++    uint32_t chapters; // in its main.dol, as New Blood's: the episodes, how many
++    bool languages;
++};
++constexpr Build kBuilds[] = {{"RKDP01", 0x80290B88u, true}, {"RKDEEB", 0x80253360u, false}};
++
++const Build* BuildOf(const fs::path& root) {
+     std::ifstream file(root / "sys" / "boot.bin", std::ios::binary);
+     std::array<char, 6> id{};
+-    return file.read(id.data(), id.size()) && std::string(id.data(), id.size()) == "RKDP01";
++    if (file.read(id.data(), id.size())) {
++        for (const Build& build : kBuilds) {
++            if (std::equal(id.begin(), id.end(), build.id)) {
++                return &build;
++            }
++        }
++    }
++    return nullptr;
+ }
+ 
+ // The folder with its sys and files, or nothing.
+@@ -137,7 +153,7 @@ fs::path FindDisc() {
+             RuntimeConfigFile::FindConfigValue<std::string>(document, "paths", "second_opinion_root");
+         if (chosen && !chosen->empty()) {
+             const fs::path root = RuntimeConfigFile::PathFromUtf8(*chosen);
+-            return IsSecondOpinion(root) ? root : fs::path{};
++            return BuildOf(root) ? root : fs::path{};
+         }
+     } catch (const std::exception&) {
+         // Settings that cannot be read say nothing about it.
+@@ -147,9 +163,11 @@ fs::path FindDisc() {
+     fs::path at = fs::absolute(RuntimeConfigFile::ResolvedDvdRoot(), ec).lexically_normal();
+     for (int up = 0; up < 3 && at.has_parent_path(); ++up) {
+         at = at.parent_path();
+-        for (const fs::path& root : {at / "RKDP01" / "DATA", at / "RKDP01"}) {
+-            if (IsSecondOpinion(root)) {
+-                return root;
++        for (const Build& build : kBuilds) {
++            for (const fs::path& root : {at / build.id / "DATA", at / build.id}) {
++                if (BuildOf(root) == &build) {
++                    return root;
++                }
+             }
+         }
+     }
+@@ -185,15 +203,15 @@ using Record = std::array<uint32_t, kRecordWords>;
+ 
+ // An operation's record: its rules, vitals, time and songs.
+ std::optional<Record> ReadRecord(int chapter, int episode) {
+-    constexpr uint32_t kChapters = 0x80290B88u; // as New Blood's: the episodes, how many
+     constexpr uint32_t kChapterCount = 10;
+     constexpr uint32_t kEpisodeSize = 0x10u; // +0xC the record
++    const Build* build = BuildOf(Disc());
+     Bytes dol;
+-    if (chapter < 0 || chapter >= static_cast<int>(kChapterCount) ||
++    if (build == nullptr || chapter < 0 || chapter >= static_cast<int>(kChapterCount) ||
+         !ReadFile(Disc() / "sys" / "main.dol", dol) || dol.size() < 0x100) {
+         return std::nullopt;
+     }
+-    const auto entry = InDol(dol, kChapters + chapter * 8, 8);
++    const auto entry = InDol(dol, build->chapters + chapter * 8, 8);
+     if (!entry || episode < 1 || episode > static_cast<int>(Big32(&dol[*entry + 4]))) {
+         return std::nullopt;
+     }
+@@ -499,7 +517,7 @@ bool ReadTheirs(const std::string& path, Bytes& bytes) {
+         return ReadFile(operation / "data" / ("OPE" + std::string(number) + ".DAT"), bytes);
+     }
+     if (SameText(name, "ope" + std::string(number) + ".bm2")) {
+-        // Both discs have the same languages, named in another way.
++        // The European disc has this game's languages, named in another way.
+         constexpr const char* kLanguages[][2] = {{"/fra/", "fr"}, {"/ger/", "ge"}, {"/ita/", "it"}, {"/spa/", "sp"}};
+         std::string language = "en";
+         for (const auto& [ours, theirs] : kLanguages) {
+@@ -507,7 +525,9 @@ bool ReadTheirs(const std::string& path, Bytes& bytes) {
+                 language = theirs;
+             }
+         }
+-        return ReadPacked(operation / ("msg_ope_" + language + ".pak"),
++        const Build* build = BuildOf(Disc());
++        const bool one = build != nullptr && !build->languages;
++        return ReadPacked(operation / (one ? "msg_ope.pak" : "msg_ope_" + language + ".pak"),
+                           "msg_ope/ope" + std::string(number) + ".bm2", bytes);
+     }
+     if (path.find("/hit/") != std::string::npos) {

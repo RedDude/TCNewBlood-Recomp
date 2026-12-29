@@ -1,0 +1,23 @@
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index efa0a99..8c08e93 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -1080,7 +1080,17 @@ private:
+ 
+     const EmulatedInput& Sample(size_t slot, uint64_t now = NowUs()) {
+         if (DetClock::Enabled()) {
+-            return m_players[slot].input = g_frame.input[slot];
++            // The controls change once a frame and the remote reports several times in it. The game looks
++            // at how fast the remote comes nearer in the last report only (the defibrillator, 0x8019DA04),
++            // so between frames it keeps moving, as fast as a push goes (trauma_center_push.h).
++            Player& player = m_players[slot];
++            constexpr float kPushUs = TraumaCenterPush::kSpeedUpUs + TraumaCenterPush::kStopUs;
++            const float most = static_cast<float>(now - player.sampledUs) / kPushUs;
++            const float nearer = player.input.nearer;
++            player.input = g_frame.input[slot];
++            player.input.nearer = std::clamp(player.input.nearer, nearer - most, nearer + most);
++            player.sampledUs = now;
++            return player.input;
+         }
+         if (now - m_players[slot].sampledUs >= kSampleIntervalUs) {
+             m_players[slot].input = slot == kSecondSlot ? ReadSecondPlayer(SecondPlayerGamepad()) : ReadControls();

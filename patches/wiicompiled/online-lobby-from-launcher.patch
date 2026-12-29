@@ -1,0 +1,107 @@
+diff --git a/runtime/include/bluetooth/lobby.h b/runtime/include/bluetooth/lobby.h
+index f56e145..0221854 100644
+--- a/runtime/include/bluetooth/lobby.h
++++ b/runtime/include/bluetooth/lobby.h
+@@ -12,6 +12,8 @@
+ // For tests, NB_LOBBY=host:<port>, host:<address>:<port> or <address>:<port> hosts or joins by itself,
+ // is ready at once and starts as soon as the other is.
+ //
++// The launcher's Online screen puts "room:" before it: the room opens, and the players choose and start.
++//
+ // F10 > Online: dos jugadores se encuentran por dirección, eligen una operación y la juegan en línea.
+ // Al empezar, cada PC vuelve a abrir el juego en modo determinista con una carpeta de datos aparte.
+ namespace Lobby {
+@@ -21,6 +23,8 @@ void DrawMenuItem();
+ // The lobby's window, while the F10 bar shows, and the notice when an online game loses the other player.
+ // Every frame: this is also where the game closes to open again online.
+ void Draw(bool barVisible);
++// True once, when the launcher asked for a room: the F10 bar must show, or the room would not.
++bool AsksForTheBar();
+ // Whether this copy is an online game, where whatever changes the game's memory must stay as agreed.
+ bool Playing();
+ 
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+index 012ecc2..2aa27b0 100644
+--- a/runtime/src/hle/bluetooth/lobby.cpp
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -43,6 +43,7 @@
+ #include <string>
+ #include <thread>
+ #include <type_traits>
++#include <utility>
+ #include <vector>
+ 
+ namespace Lobby {
+@@ -118,6 +119,7 @@ std::thread g_thread;
+ 
+ bool g_open = false;
+ bool g_automatic = false; // NB_LOBBY
++bool g_asksForTheBar = false; // NB_LOBBY with room:, until the bar shows
+ 
+ // ---------------------------------------------------------------- this PC
+ std::filesystem::path ExecutablePath() {
+@@ -743,6 +745,10 @@ void BeginByItself() {
+         return;
+     }
+     std::string text = wanted;
++    const bool room = text.rfind("room:", 0) == 0; // the launcher's: the players choose and start
++    if (room) {
++        text = text.substr(5);
++    }
+     const bool hosts = text.rfind("host:", 0) == 0;
+     std::string address;
+     int port = 0;
+@@ -750,12 +756,21 @@ void BeginByItself() {
+         text = text.substr(5);
+     }
+     if (!(hosts && ReadPort(text, port)) && !ReadPlace(text, address, port)) {
+-        std::fprintf(stderr, "[lobby] NB_LOBBY is host:<port>, host:<address>:<port> or <address>:<port>\n");
++        std::fprintf(stderr, "[lobby] NB_LOBBY is host:<port>, host:<address>:<port> or <address>:<port>, "
++                             "with room: before it to choose in the window\n");
+         return;
+     }
+-    g_automatic = g_open = true;
++    g_open = true;
+     g_shared.name = hosts ? "Player 1" : "Player 2";
+-    g_shared.choices.surgeon = 1;
++    if (room) {
++        g_asksForTheBar = true;
++        if (Fields().name[0] != '\0') {
++            g_shared.name = Fields().name;
++        }
++    } else {
++        g_automatic = true;
++        g_shared.choices.surgeon = 1;
++    }
+     Begin(hosts, hosts && address.empty() ? "" : address, port);
+ }
+ 
+@@ -790,6 +805,14 @@ void DrawLost() {
+ 
+ bool Playing() { return Netplay::Enabled(); }
+ 
++bool AsksForTheBar() {
++    if (!TraumaCenterDisc::NewBlood() || Playing()) {
++        return false;
++    }
++    BeginByItself();
++    return std::exchange(g_asksForTheBar, false);
++}
++
+ void DrawMenuItem() {
+     if (TraumaCenterDisc::NewBlood() && ImGui::MenuItem("Online", nullptr, g_open)) {
+         g_open = !g_open;
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index fce13a2..ae42b9b 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -2522,6 +2522,9 @@ void Draw() noexcept {
+         DrawShaderCompilationStatus();
+     }
+     DrawFpsOverlay();
++    if (Lobby::AsksForTheBar()) {
++        SetTopBarVisible(true);
++    }
+     DrawTopBar();
+     Lobby::Draw(g_topBarVisible);
+     DrawExitPrompt();

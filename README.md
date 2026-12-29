@@ -38,7 +38,7 @@ from your disc.
   keyboard or the controller instead of the Wii Remote.
 - **Quick start** (F10 > Mods): go straight to any operation, choosing the save file, difficulty,
   surgeon and number of players.
-- **Second Opinion's operations in co-op** (being tested): with its European disc in the launcher too,
+- **Second Opinion's operations in co-op** (being tested): with its disc in the launcher too,
   a button on the episode screen shows them. See [the details](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
 - **Comfort options**, all off at first: skip the start-up screens and the opening movie, offer to
   skip the story the first time too, skip text, hold the click to read on, or go on by itself when
@@ -95,8 +95,8 @@ The Linux and macOS packages do not build New Blood yet.
 
 ### Second Opinion
 
-The Windows package builds only New Blood. If you also have *Second Opinion*'s European disc (`RKDP01`),
-add it in the launcher (*Discs*): it is only extracted, and its operations can then be played inside New
+The Windows package builds only New Blood. If you also have *Second Opinion*'s disc, European (`RKDP01`)
+or USA (`RKDEEB`, only in English), add it in the launcher (*Discs*): it is only extracted, and its operations can then be played inside New
 Blood. To play *Second Opinion* itself, use
 [its own port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
@@ -106,8 +106,8 @@ Blood. To play *Second Opinion* itself, use
   ([docs/FUNCTION_MAP.md](docs/FUNCTION_MAP.md)).
 - **The native runtime** ([docs/NATIVE_RUNTIME.md](docs/NATIVE_RUNTIME.md)): `wiicompiled/` says
   where the game keeps what WiiCompiled looks for, and `patches/wiicompiled/` adds what it needs.
-- **Online play** ([docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md)): not there yet. Its base, a
-  deterministic mode, is.
+- **Online play** ([docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md)): being tested, only
+  tried on one PC so far. From the launcher (*Online*) or F10 > Online.
 
 To work on it you need Python 3.11 or newer:
 
@@ -168,7 +168,7 @@ computadora a partir de tu disco.
   control en lugar del Wii Remote.
 - **Inicio rápido** (F10 > Mods): ve directo a cualquier operación, eligiendo la partida, la
   dificultad, el cirujano y el número de jugadores.
-- **Las cirugías de Second Opinion en cooperativo** (en pruebas): con su disco europeo también en el
+- **Las cirugías de Second Opinion en cooperativo** (en pruebas): con su disco también en el
   launcher, un botón en la pantalla de episodios las muestra. Ver [los detalles](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
 - **Opciones de comodidad**, todas apagadas al principio: saltar las pantallas del inicio y la
   película de apertura, ofrecer saltar la historia también la primera vez, saltar texto, mantener el
@@ -228,8 +228,8 @@ Los paquetes de Linux y macOS todavía no compilan New Blood.
 
 ### Second Opinion
 
-El paquete de Windows compila solo New Blood. Si también tienes el disco europeo de *Second Opinion*
-(`RKDP01`), agrégalo en el launcher (*Discos*): solo se extrae, y sus cirugías se juegan dentro de New
+El paquete de Windows compila solo New Blood. Si también tienes el disco de *Second Opinion*, europeo
+(`RKDP01`) o de EE. UU. (`RKDEEB`, solo en inglés), agrégalo en el launcher (*Discos*): solo se extrae, y sus cirugías se juegan dentro de New
 Blood. Para jugar *Second Opinion* completo, usa
 [su propio port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
@@ -239,8 +239,8 @@ Blood. Para jugar *Second Opinion* completo, usa
   ([docs/FUNCTION_MAP.md](docs/FUNCTION_MAP.md)).
 - **El runtime nativo** ([docs/NATIVE_RUNTIME.md](docs/NATIVE_RUNTIME.md)): `wiicompiled/` dice
   dónde guarda el juego lo que WiiCompiled busca, y `patches/wiicompiled/` agrega lo que necesita.
-- **Juego en línea** ([docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md)): todavía no hay. Su base, un modo
-  determinista, sí.
+- **Juego en línea** ([docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md)): en pruebas, por ahora
+  solo en un mismo PC. Desde el launcher (*En línea*) o F10 > Online.
 
 Para trabajar en él necesitas Python 3.11 o más nuevo:
 

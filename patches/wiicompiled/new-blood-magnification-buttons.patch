@@ -1,0 +1,77 @@
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index 8c08e93..05e9680 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -445,6 +445,19 @@ bool HeldLongEnoughForHealingTouch(bool held) {
+     return now - s_heldSinceUs >= kHealingTouchAfterUs;
+ }
+ 
++// New Blood's magnification takes the ultrasound's place on the ring once an operation hands it out, and
++// is the one tool where A and B do different things: A alone is the ultrasound (0x801ADD38 gives
++// it up while B is held) and B held moves the view (0x8019C2C0). So with it in hand a
++// click must not add B, nor the right button Z. Each player's tool is at 0x8051E6B8 + 0xA4, 0x11E0 apart.
++//
++// La lupa de New Blood ocupa el lugar del ultrasonido: A sola es el ultrasonido y B mueve la vista, así
++// que con ella el clic no agrega B ni el botón derecho agrega Z.
++bool HoldsMagnification(size_t slot) {
++    constexpr uint32_t kTool = 0x8051E6B8u + 0xA4u, kPlayerSize = 0x11E0u, kMagnification = 9;
++    return TraumaCenterDisc::NewBlood() && TraumaCenterOperation::Playing() &&
++           Memory::Read32(kTool + static_cast<uint32_t>(slot) * kPlayerSize) == kMagnification;
++}
++
+ // With the keyboard, the number keys 1 to 8 pick the tools around the ring, clockwise from the top
+ // one: 1 up, 2 up and right, 3 right, 4 down and right, 5 down, 6 down and left, 7 left, 8 up and
+ // left. A key pushes the stick toward its tool while held, and at least kMinimumPushUs.
+@@ -630,6 +643,7 @@ EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+     if (TraumaCenterMouse::IsRunning()) {
+         TraumaCenterMouse::KeepDiagonalOnRelease(input);
+     }
++    const bool magnification = TraumaCenterMouse::HoldsMagnification(player);
+     // The wheel's notches since the last read, taken every time so none wait for later.
+     const float notches = TraumaCenterTwist::TakeWheel();
+ 
+@@ -695,14 +709,16 @@ EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+             leftIsTool = TraumaCenterMouse::PushToolStick(left, onPicture, gameX, gameY, input);
+         }
+         if (left && !leftIsTool) input.buttons |= RemoteButton::kA;
+-        if (TraumaCenterMouse::IsRunning() && TraumaCenterMouse::HeldLongEnoughToPinch(left && !leftIsTool)) {
++        if (TraumaCenterMouse::IsRunning() && TraumaCenterMouse::HeldLongEnoughToPinch(left && !leftIsTool) &&
++            !magnification) {
+             // The forceps grab with A and B pressed together, a pinch. On the DS the stylus alone did
+             // it, so here a left click held a moment adds B by itself: a quick click (a menu, the
+             // next line of text) is A alone, a held one also pinches.
+             input.buttons |= RemoteButton::kB;
+         }
+         if (right) input.buttons |= RemoteButton::kB;
+-        if (TraumaCenterMouse::IsRunning() && TraumaCenterMouse::HeldLongEnoughForHealingTouch(right)) {
++        if (TraumaCenterMouse::IsRunning() && TraumaCenterMouse::HeldLongEnoughForHealingTouch(right) &&
++            !magnification) {
+             // The Healing Touch is Z and B held while drawing a star with the pointer: the right
+             // button held a moment adds Z, and the mouse draws.
+             input.z = true;
+@@ -719,10 +735,13 @@ EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+     if (TraumaCenterMouse::IsRunning() && CurrentControlMode() == ControlMode::MouseKeys) {
+         // On top of the keyboard's usual keys (F10, Controller settings: Space A, Left Shift B, Q Z
+         // and so on, so Q and Left Shift together are the Healing Touch), the number keys pick tools
+-        // and Space held also grabs (A and B, a pinch).
++        // and Space held also grabs (A and B, a pinch), but for the magnification.
+         const bool* keys = SDL_GetKeyboardState(nullptr);
+         TraumaCenterMouse::PushToolStickFromKeys(keys, input);
+-        if (keys[SDL_SCANCODE_SPACE]) input.buttons |= RemoteButton::kA | RemoteButton::kB;
++        if (keys[SDL_SCANCODE_SPACE]) {
++            input.buttons |= RemoteButton::kA;
++            if (!magnification) input.buttons |= RemoteButton::kB;
++        }
+     }
+     if (TraumaCenterMouse::IsRunning()) {
+         TraumaCenterMouse::ReadOn(input, mouse);
+@@ -799,7 +818,8 @@ EmulatedInput ReadSecondPlayer(SDL_Gamepad* gamepad) {
+     button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RemoteButton::kRight);
+     constexpr Sint16 kTriggerHeld = 10000;
+     if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > kTriggerHeld) {
+-        input.buttons |= RemoteButton::kA | RemoteButton::kB;
++        input.buttons |= RemoteButton::kA;
++        if (!TraumaCenterMouse::HoldsMagnification(kSecondSlot)) input.buttons |= RemoteButton::kB;
+     }
+     if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > kTriggerHeld) {
+         input.buttons |= RemoteButton::kB;

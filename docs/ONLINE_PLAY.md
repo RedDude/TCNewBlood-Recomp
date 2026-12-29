@@ -5,7 +5,7 @@
 ## Español
 
 **En pruebas:** dos copias ya juegan juntas por la red, pero solo se probó en una misma PC con una red
-simulada. No está en el launcher: se abre en el juego, con F10 > Online. **No hay rollback.**
+simulada. Se abre desde el launcher (*En línea*) o en el juego, con F10 > Online. **No hay rollback.**
 
 Es *lockstep*: cada PC corre el juego entero y solo se envían los controles de cada cuadro. Para
 eso dos copias con los mismos controles deben quedar idénticas, así que en este modo
@@ -35,6 +35,22 @@ En este modo no funcionan los Wii Remote reales ni el avance rápido.
 - Los dos necesitan el mismo `TraumaCenterNB.exe`: si no, el lobby lo dice y no deja empezar.
 - La pausa es de los dos: un clic del otro jugador en ese menú también cuenta.
 - F10 > Online > **Go back to my own game** vuelve al juego propio.
+- En **Start at** se elige si empezar en esa operación o en los menús del juego, como desde el launcher.
+- `NB_LOBBY=room:host:<puerto>` o `room:<dirección>:<puerto>` abre el juego con esa ventana ya en la sala
+  (`online-lobby-from-launcher.patch`).
+
+### Desde el launcher (`patches/wiicompiled/online-room-before-the-game.patch`)
+
+*En línea* > **Crear** o **Entrar** abre una sala de espera antes de que el juego arranque, con
+`NB_LOBBY=direct:host:<puerto>` o `direct:<dirección>:<puerto>`. Cuando están los dos, empieza sola:
+
+- El juego arranca una sola vez, ya sincronizado, y los dos llegan al título.
+- La operación, la dificultad y el modo se eligen en las pantallas del propio juego. Las maneja el
+  jugador 1, como en el original; el jugador 2 aprieta un botón para conectar su control.
+- Se juega con las partidas del jugador 1, que le llegan al otro por la red. Las copias están en
+  `UserData-Online`: lo que se guarde en línea se borra la próxima vez. La selección de episodio empieza en Co-Op.
+- La sala usa las imágenes y las letras de la pantalla *Load Data*, leídas del disco (`lobby_room.cpp`).
+- **Cancel** o Escape cierra la sala y abre el juego normal.
 
 `tools/play_lobby_here.py` hace todo eso con dos copias y un bot en cada una, y comprueba que los dos
 operen. Con `--whole-operation` juega hasta que termina la operación.
@@ -75,7 +91,7 @@ El reloj virtual y la parte de audio vienen de
 ## English
 
 **Being tested:** two copies already play together over the network, but only tried on one PC with a
-simulated network. It is not in the launcher: it opens in the game, with F10 > Online. **There is no rollback.**
+simulated network. It opens from the launcher (*Online*) or in the game, with F10 > Online. **There is no rollback.**
 
 It is lockstep: each PC runs the whole game and only each frame's controls are sent. Two copies
 with the same controls must then stay identical, so in this mode
@@ -106,6 +122,22 @@ Real Wii Remotes and fast-forward do not work in this mode.
 - Both need the same `TraumaCenterNB.exe`: otherwise the lobby says so and does not let them start.
 - The pause is shared: a click from the other player in that menu counts too.
 - F10 > Online > **Go back to my own game** goes back to one's own game.
+- **Start at** says whether to begin in that operation or in the game's own menus, as from the launcher.
+- `NB_LOBBY=room:host:<port>` or `room:<address>:<port>` opens the game with that window already in the room
+  (`online-lobby-from-launcher.patch`).
+
+### From the launcher (`patches/wiicompiled/online-room-before-the-game.patch`)
+
+*Online* > **Create** or **Join** opens a waiting room before the game starts, with
+`NB_LOBBY=direct:host:<port>` or `direct:<address>:<port>`. Once both are there it begins by itself:
+
+- The game starts only once, already in step, and both reach the title.
+- The operation, the difficulty and the mode are chosen in the game's own screens. Player 1 handles them, as in
+  the original; player 2 presses a button to connect their remote.
+- It is played with player 1's saves, which reach the other over the network. The copies are in
+  `UserData-Online`: what is saved online is erased the next time. The episode screen starts at Co-Op.
+- The room uses the pictures and letters of the *Load Data* screen, read from the disc (`lobby_room.cpp`).
+- **Cancel** or Escape closes the room and opens the usual game.
 
 `tools/play_lobby_here.py` does all of it with two copies and a bot in each, and checks that both operate.
 With `--whole-operation` it plays until the operation ends.

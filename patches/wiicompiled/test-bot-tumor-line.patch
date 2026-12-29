@@ -1,0 +1,39 @@
+diff --git a/runtime/include/bluetooth/test_bot.h b/runtime/include/bluetooth/test_bot.h
+index 892a591..852b220 100644
+--- a/runtime/include/bluetooth/test_bot.h
++++ b/runtime/include/bluetooth/test_bot.h
+@@ -173,6 +173,7 @@ private:
+         size_t step = 0;
+         int misses = 0;  // of this step
+         int tries = 0;
++        int rings = 0;  // times it was cut around
+     };
+     struct Action {
+         int tool = kGel;
+@@ -512,6 +513,11 @@ private:
+         case Gesture::Dose:  // the operation's medicine; with more than one, each in its turn
+             action.length = senses.medicines > 0 ? static_cast<float>(1 + care.tries / 2 % senses.medicines) : 0.0f;
+             break;
++        case Gesture::Ring:  // the line is not the same in every operation: a small one and a wide one, in turns
++            action = {step.tool, step.gesture, next->x, next->y};
++            action.length = care.rings++ % 2 == 0 ? 1.0f : 2.4f;
++            m_path.assign({{next->x, next->y}});
++            break;
+         default:
+             m_path.assign({{x, y}});
+         }
+@@ -698,10 +704,11 @@ private:
+             Move(m_path.front().first, m_path.front().second);
+             Move(m_path.back().first, m_path.back().second, "A", 2);
+             break;
+-        case Gesture::Ring:  // the scalpel, around a tumor
+-            for (int i = 0; i <= 120; ++i) {
++        case Gesture::Ring:  // the scalpel, around a tumor: close to it, or along a wider line, then its dents
++            for (int i = 0; i <= (a.length > 1 ? 228 : 120); ++i) {
+                 const float turn = -kPi / 2 + 2 * kPi * i / 108;
+-                Move(a.x + 16 * std::cos(turn), a.y + 21 * std::sin(turn), i == 0 ? "" : "A");
++                const float wide = i <= 114 || a.length <= 1 ? a.length : 1.7f;
++                Move(a.x + 16 * wide * std::cos(turn), a.y + 21 * wide * std::sin(turn), i == 0 ? "" : "A");
+             }
+             break;
+         case Gesture::Suck:  // the drain

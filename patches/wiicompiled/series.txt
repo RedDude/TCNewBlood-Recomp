@@ -86,3 +86,12 @@ aurora-main aurora-wide-picture-band-pieces
 . online-lockstep
 . online-lobby
 . new-blood-second-opinion
+. new-blood-second-opinion-usa
+. new-blood-second-opinion-faces-and-views
+. online-defibrillator
+. test-bot-aim-and-defibrillator
+. new-blood-magnification-buttons
+. new-blood-second-opinion-blue-bottle
+. test-bot-tumor-line
+. online-lobby-from-launcher
+. online-room-before-the-game

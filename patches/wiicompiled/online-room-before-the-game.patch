@@ -1,0 +1,997 @@
+diff --git a/runtime/include/bluetooth/lobby.h b/runtime/include/bluetooth/lobby.h
+index 0221854..5593623 100644
+--- a/runtime/include/bluetooth/lobby.h
++++ b/runtime/include/bluetooth/lobby.h
+@@ -12,7 +12,9 @@
+ // For tests, NB_LOBBY=host:<port>, host:<address>:<port> or <address>:<port> hosts or joins by itself,
+ // is ready at once and starts as soon as the other is.
+ //
+-// The launcher's Online screen puts "room:" before it: the room opens, and the players choose and start.
++// With "direct:" before it, which the launcher's Online screen uses, a room shows before the game starts
++// (lobby_room.h). When both are there the game opens once, already online, and they choose in its own menus with
++// the first player's saves. With "room:" the game starts and opens the F10 window, to choose there.
+ //
+ // F10 > Online: dos jugadores se encuentran por dirección, eligen una operación y la juegan en línea.
+ // Al empezar, cada PC vuelve a abrir el juego en modo determinista con una carpeta de datos aparte.
+@@ -25,6 +27,9 @@ void DrawMenuItem();
+ void Draw(bool barVisible);
+ // True once, when the launcher asked for a room: the F10 bar must show, or the room would not.
+ bool AsksForTheBar();
++// The room of NB_LOBBY=direct:..., from main, with the window open and the game not started. Comes back only to
++// play the usual game: without that variable, or when the player leaves the room.
++void RoomBeforeTheGame();
+ // Whether this copy is an online game, where whatever changes the game's memory must stay as agreed.
+ bool Playing();
+ 
+diff --git a/runtime/include/bluetooth/lobby_room.h b/runtime/include/bluetooth/lobby_room.h
+new file mode 100644
+index 0000000..44db709
+--- /dev/null
++++ b/runtime/include/bluetooth/lobby_room.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#include <string>
++
++// The waiting room that shows before the game starts (lobby.h, NB_LOBBY=direct:...). It is drawn with the
++// game's own pictures and letters, those of its "Load Data" screen, read from the player's disc.
++//
++// La sala de espera que se ve antes de que empiece el juego, hecha con las imágenes y las letras del
++// propio juego, leídas del disco del jugador.
++namespace LobbyRoom {
++
++struct View {
++    bool hosts = false;
++    std::string place;      // the address to tell the other player, or the one being joined
++    std::string names[2];   // empty: not here yet
++    std::string note;       // what is going on, already in the player's language
++    std::string detail;     // under it: the ping, how much of the save is here
++    bool stopped = false;   // nobody is waiting any more: OK tries again
++    bool spanish = false;
++};
++enum class Answer { None, Again, Cancel };
++
++// Reads the pictures. False if the disc does not have them: then plain letters are used.
++bool Load();
++// One frame, inside an ImGui frame.
++Answer Draw(const View& view);
++
++} // namespace LobbyRoom
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+index 2aa27b0..08469a5 100644
+--- a/runtime/src/hle/bluetooth/lobby.cpp
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -23,11 +23,14 @@
+ 
+ #include "aurora_events.h"
+ #include "bluetooth/emulated_remote_host.h"
++#include "bluetooth/lobby_room.h"
+ #include "bluetooth/netplay.h"
+ #include "hle/game_mods/new_blood_mods.h"
++#include "nand_path.h"
+ #include "runtime_config.h"
+ #include "trauma_center_disc.h"
+ 
++#include <SDL3/SDL_events.h>
+ #include <imgui.h>
+ 
+ #include <algorithm>
+@@ -62,11 +65,14 @@ void CloseSocket(Socket s) { close(s); }
+ #endif
+ 
+ constexpr uint32_t kMagic = 0x424C424Eu; // "NBLB"
+-constexpr uint32_t kVersion = 1;
++constexpr uint32_t kSaveMagic = 0x534C424Eu; // "NBLS"
++constexpr uint32_t kVersion = 2;
+ constexpr int kDefaultPort = 27500;
+ constexpr auto kSendEvery = std::chrono::milliseconds(50);
+ constexpr auto kSilent = std::chrono::seconds(4);        // then the other is not there
+ constexpr auto kStartAnswer = std::chrono::seconds(5);   // for the second player to answer "start"
++constexpr uint32_t kMostSave = 1u << 20;
++constexpr uint32_t kSavePieces = 16; // sent at a time
+ constexpr auto kStartRepeat = std::chrono::milliseconds(500); // how long that answer is repeated
+ 
+ enum Flag : uint8_t { kReady = 1, kStart = 2, kStarted = 4, kLeaves = 8, kFull = 16 };
+@@ -76,6 +82,9 @@ struct Choices {
+     uint8_t chapter = 1, episode = 1, difficulty = 2, surgeon = 0;
+     uint8_t briefing = 1, controlMode = 0, widescreen = 0, delay = 4;
+     char language[12] = "english";
++    uint8_t menus = 0; // 1: both start at the title and choose in the game's own screens
++    uint8_t zero[3] = {};
++    uint32_t saveSize = 0, saveHash = 0; // the first player's save, which both play with then
+ };
+ struct Packet {
+     uint32_t magic, version;
+@@ -87,8 +96,15 @@ struct Packet {
+     uint8_t player, flags, zero[2];
+     Choices choices;
+     char name[24];
++    uint32_t saveHere; // how much of the first player's save the second one has
+ };
+-static_assert(std::is_trivially_copyable_v<Packet> && sizeof(Choices) == 20 && sizeof(Packet) == 80,
++// A piece of that save, from the first player to the second.
++struct SavePiece {
++    uint32_t magic, size, hash, offset, count;
++    uint8_t bytes[1024];
++};
++static_assert(std::is_trivially_copyable_v<Packet> && sizeof(Choices) == 32 && sizeof(Packet) == 96 &&
++                  sizeof(SavePiece) == 1044,
+               "both PCs must agree on the layout");
+ 
+ enum class Phase { Idle, Hosting, Joining, Launching };
+@@ -112,6 +128,7 @@ struct Shared {
+     std::string bind;   // the address the first player listens on; empty: all
+     std::string target; // the address the second player joins
+     int port = kDefaultPort;
++    std::vector<uint8_t> save; // the first player's, whole there and as much as has come here
+ };
+ std::mutex g_mutex;
+ Shared g_shared;
+@@ -119,6 +136,7 @@ std::thread g_thread;
+ 
+ bool g_open = false;
+ bool g_automatic = false; // NB_LOBBY
++bool g_beforeTheGame = false; // the room is open and the game has not started (RoomBeforeTheGame)
+ bool g_asksForTheBar = false; // NB_LOBBY with room:, until the bar shows
+ 
+ // ---------------------------------------------------------------- this PC
+@@ -215,13 +233,56 @@ bool ReadPlace(const std::string& typed, std::string& address, int& port) {
+            (colon == std::string::npos || ReadPort(text.substr(colon + 1), port));
+ }
+ 
++// ---------------------------------------------------------------- the first player's save
++uint32_t Fingerprint(const std::vector<uint8_t>& bytes) {
++    uint32_t hash = 2166136261u; // FNV-1a
++    for (const uint8_t byte : bytes) {
++        hash = (hash ^ byte) * 16777619u;
++    }
++    return hash;
++}
++
++std::filesystem::path SaveIn(const std::filesystem::path& nand) {
++    return nand / "title" / "00010000" / "524b3250" / "data" / "save.dat"; // "RK2P"
++}
++
++std::vector<uint8_t> ReadOwnSave() {
++    const std::string configured = RuntimeConfigFile::NandRoot();
++    std::ifstream file(SaveIn(configured.empty() ? RuntimeNandPath::ManagedNandRootPath()
++                                                 : RuntimeNandPath::ResolveConfiguredPath(configured)),
++                       std::ios::binary);
++    std::vector<uint8_t> save(std::istreambuf_iterator<char>(file), {});
++    return save.size() <= kMostSave ? save : std::vector<uint8_t>{};
++}
++
++// Whether the second player has all of the save the first one plays with. Under g_mutex.
++bool SaveIsHere(const Shared& shared) {
++    return shared.choices.menus == 0 ||
++           (shared.save.size() == shared.choices.saveSize &&
++            (shared.save.empty() || Fingerprint(shared.save) == shared.choices.saveHash));
++}
++
++void TakeSavePiece(const SavePiece& piece, size_t size) {
++    const std::lock_guard<std::mutex> lock(g_mutex);
++    Shared& shared = g_shared;
++    if (piece.count == 0 || piece.count > sizeof piece.bytes || size != offsetof(SavePiece, bytes) + piece.count ||
++        piece.size != shared.choices.saveSize || piece.hash != shared.choices.saveHash ||
++        piece.offset != shared.save.size() || piece.count > piece.size - piece.offset) {
++        return; // it came twice, or before another: it is sent again
++    }
++    shared.save.insert(shared.save.end(), piece.bytes, piece.bytes + piece.count);
++    if (shared.save.size() == piece.size && Fingerprint(shared.save) != piece.hash) {
++        shared.save.clear();
++    }
++}
++
+ // ---------------------------------------------------------------- the choices
+ bool Valid(const Choices& choices) {
+     const auto end = std::find(std::begin(choices.language), std::end(choices.language), '\0');
+     return choices.chapter >= 1 && choices.chapter <= 11 && choices.episode >= 1 && choices.episode <= 16 &&
+            choices.difficulty >= 1 && choices.difficulty <= 3 && choices.surgeon <= 2 && choices.briefing <= 1 &&
+            choices.controlMode < RuntimeConfigFile::kControlModes.size() && choices.widescreen <= 1 &&
+-           choices.delay >= 1 && choices.delay <= 30 && end != std::end(choices.language) &&
++           choices.menus <= 1 && choices.saveSize <= kMostSave && choices.delay >= 1 && choices.delay <= 30 && end != std::end(choices.language) &&
+            RuntimeConfigFile::IsSupportedLanguage(choices.language);
+ }
+ 
+@@ -281,6 +342,7 @@ void Talk(bool hosts, std::string place, int port) {
+     sockaddr_in other = address;
+     bool known = !hosts;
+     uint32_t theirStamp = 0, theirStampAt = 0;
++    uint32_t theirSave = 0; // how much of the save the second player says is there
+     auto heard = Clock::now();
+     Clock::time_point sent{}, startAsked{}, startedAt{};
+ 
+@@ -290,8 +352,9 @@ void Talk(bool hosts, std::string place, int port) {
+             const std::lock_guard<std::mutex> lock(g_mutex);
+             packet.revision = g_shared.revision;
+             packet.choices = g_shared.choices;
+-            packet.flags = static_cast<uint8_t>(extra | (g_shared.ready ? kReady : 0) | (g_shared.start ? kStart : 0));
++            packet.flags = static_cast<uint8_t>(extra | (g_shared.ready && SaveIsHere(g_shared) ? kReady : 0) | (g_shared.start ? kStart : 0));
+             std::strncpy(packet.name, g_shared.name.c_str(), sizeof packet.name - 1);
++            packet.saveHere = hosts ? 0 : static_cast<uint32_t>(g_shared.save.size());
+         }
+         packet.magic = kMagic;
+         packet.version = kVersion;
+@@ -304,12 +367,31 @@ void Talk(bool hosts, std::string place, int port) {
+                reinterpret_cast<const sockaddr*>(&to), sizeof to);
+     };
+ 
++    // The pieces that follow what the second player has. A lost one is sent again, as they still ask for it.
++    const auto sendSave = [&] {
++        const std::lock_guard<std::mutex> lock(g_mutex);
++        const std::vector<uint8_t>& save = g_shared.save;
++        for (uint32_t i = 0; i < kSavePieces && theirSave + i * sizeof(SavePiece::bytes) < save.size(); ++i) {
++            SavePiece piece{};
++            piece.magic = kSaveMagic;
++            piece.size = g_shared.choices.saveSize;
++            piece.hash = g_shared.choices.saveHash;
++            piece.offset = theirSave + i * static_cast<uint32_t>(sizeof piece.bytes);
++            piece.count = static_cast<uint32_t>(std::min(sizeof piece.bytes, save.size() - piece.offset));
++            std::memcpy(piece.bytes, save.data() + piece.offset, piece.count);
++            sendto(socket, reinterpret_cast<const char*>(&piece),
++                   static_cast<int>(offsetof(SavePiece, bytes) + piece.count), 0,
++                   reinterpret_cast<const sockaddr*>(&other), sizeof other);
++        }
++    };
++
+     while (true) {
+         for (int i = 0; i < 64; ++i) {
+             Packet packet;
++            SavePiece piece; // the longest of the two: what comes is one or the other
+             sockaddr_in from{};
+             socklen_t fromSize = sizeof from;
+-            const auto size = recvfrom(socket, reinterpret_cast<char*>(&packet), sizeof packet, 0,
++            const auto size = recvfrom(socket, reinterpret_cast<char*>(&piece), sizeof piece, 0,
+                                        reinterpret_cast<sockaddr*>(&from), &fromSize);
+             if (size < 0) {
+ #ifdef _WIN32
+@@ -319,6 +401,13 @@ void Talk(bool hosts, std::string place, int port) {
+ #endif
+                 break;
+             }
++            if (!hosts && static_cast<size_t>(size) > offsetof(SavePiece, bytes) && piece.magic == kSaveMagic) {
++                if (from.sin_addr.s_addr == other.sin_addr.s_addr && from.sin_port == other.sin_port) {
++                    TakeSavePiece(piece, static_cast<size_t>(size));
++                }
++                continue;
++            }
++            std::memcpy(&packet, &piece, sizeof packet);
+             if (static_cast<size_t>(size) != sizeof packet || packet.magic != kMagic ||
+                 packet.player != (hosts ? 1 : 0)) {
+                 continue;
+@@ -365,6 +454,7 @@ void Talk(bool hosts, std::string place, int port) {
+                 }
+             }
+             if (hosts) {
++                theirSave = packet.saveHere;
+                 g_shared.otherReady = g_shared.otherSameBuild && (packet.flags & kReady) != 0 &&
+                                       packet.revision == g_shared.revision;
+                 if (g_shared.start && (packet.flags & kStarted) != 0) {
+@@ -375,11 +465,15 @@ void Talk(bool hosts, std::string place, int port) {
+                 }
+             } else if (Valid(packet.choices) && startedAt == Clock::time_point{}) {
+                 if (packet.revision != g_shared.revision) {
+-                    g_shared.ready = g_automatic; // the choices changed: this player looks at them again
++                    g_shared.ready = g_automatic || g_beforeTheGame; // the choices changed: this player looks at them again
+                     g_shared.revision = packet.revision;
+                 }
++                if (packet.choices.saveSize != g_shared.choices.saveSize ||
++                    packet.choices.saveHash != g_shared.choices.saveHash) {
++                    g_shared.save.clear();
++                }
+                 g_shared.choices = packet.choices;
+-                if ((packet.flags & kStart) != 0 && g_shared.ready && g_shared.otherSameBuild) {
++                if ((packet.flags & kStart) != 0 && g_shared.ready && SaveIsHere(g_shared) && g_shared.otherSameBuild) {
+                     startedAt = Clock::now();
+                     Say(g_shared, "Starting.");
+                 }
+@@ -403,6 +497,7 @@ void Talk(bool hosts, std::string place, int port) {
+                 g_shared.roundTrip = -1.0f;
+                 known = !hosts;
+                 theirStamp = 0;
++                theirSave = 0;
+             }
+             if (!g_shared.start) {
+                 startAsked = {};
+@@ -422,13 +517,18 @@ void Talk(bool hosts, std::string place, int port) {
+         }
+         if (known && now - sent >= kSendEvery) {
+             send(other, startedAt != Clock::time_point{} ? kStarted : 0);
++            if (hosts) {
++                sendSave();
++            }
+             sent = now;
+         }
+         std::this_thread::sleep_for(std::chrono::milliseconds(2));
+     }
+ }
+ 
+-void Begin(bool hosts, std::string place, int port) {
++// `menus`: the first player asks for the game's own screens and their save.
++void Begin(bool hosts, std::string place, int port, bool menus = false) {
++    std::vector<uint8_t> save = hosts ? ReadOwnSave() : std::vector<uint8_t>{};
+     if (g_thread.joinable()) {
+         g_thread.join(); // it ended: the lobby was idle
+     }
+@@ -444,7 +544,11 @@ void Begin(bool hosts, std::string place, int port) {
+         shared.roundTrip = -1.0f;
+         shared.port = port;
+         (hosts ? shared.bind : shared.target) = place;
++        shared.save = std::move(save);
+         if (hosts) {
++            shared.choices.menus = menus ? 1 : 0;
++            shared.choices.saveSize = static_cast<uint32_t>(shared.save.size());
++            shared.choices.saveHash = Fingerprint(shared.save);
+             shared.choices.controlMode = static_cast<uint8_t>(Bluetooth::CurrentControlMode());
+             shared.choices.widescreen = RuntimeConfigFile::WidescreenEnabled(false) ? 1 : 0;
+             const std::string language = RuntimeConfigFile::Language();
+@@ -490,8 +594,9 @@ void OpenAgain() {
+ }
+ 
+ // The data folder of online play: the player's settings, except whatever the game itself can notice, which
+-// is the same on both PCs, and no save. False if it could not be made.
+-bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices) {
++// is the same on both PCs, and no save, or the first player's to choose from in the game's own screens. False
++// if it could not be made.
++bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices, const std::vector<uint8_t>& save) {
+     namespace fs = std::filesystem;
+     const fs::path usual = RuntimeConfigFile::ApplicationDataDirectory();
+     std::error_code ec;
+@@ -500,6 +605,16 @@ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices)
+     if (ec) {
+         return false;
+     }
++    if (choices.menus != 0 && !save.empty()) {
++        const fs::path file = SaveIn(folder / "NAND");
++        fs::create_directories(file.parent_path(), ec);
++        std::ofstream out(file, std::ios::binary | std::ios::trunc);
++        out.write(reinterpret_cast<const char*>(save.data()), static_cast<std::streamsize>(save.size()));
++        out.close();
++        if (!out) {
++            return false;
++        }
++    }
+     for (const auto& entry : fs::directory_iterator(usual, ec)) { // the settings and the keys
+         std::error_code failed;
+         if (entry.is_regular_file(failed)) {
+@@ -521,6 +636,9 @@ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices)
+                   "new_blood_skip_opening = true }",
+                   choices.chapter, choices.episode, choices.difficulty, choices.surgeon,
+                   choices.briefing != 0 ? "true" : "false");
++    if (choices.menus != 0) {
++        std::snprintf(mods, sizeof mods, "{ new_blood_skip_startup_screens = true, new_blood_skip_opening = true }");
++    }
+     // Whole tables: a mod, a save folder or replaced disc files on one PC only would tell the games apart.
+     const std::string disc =
+         RuntimeConfigFile::PathToUtf8(fs::absolute(RuntimeConfigFile::ResolvedDvdRoot(), ec));
+@@ -538,7 +656,7 @@ void Launch(const Shared& agreed, bool hosts) {
+     folder.replace_filename(folder.filename().concat("-Online"));
+     bool prepared = false;
+     try {
+-        prepared = PrepareFolder(folder, agreed.choices);
++        prepared = PrepareFolder(folder, agreed.choices, agreed.save);
+     } catch (const std::exception& error) {
+         std::fprintf(stderr, "[lobby] %s\n", error.what());
+     }
+@@ -678,8 +796,15 @@ void DrawRoom(Shared& shared) {
+     ImGui::SeparatorText("Operation");
+     ImGui::BeginDisabled(!hosts || shared.start);
+     Choices& choices = shared.choices;
++    static const char* const kPlaces[] = {"The operation chosen here", "The game's own menus"};
++    bool changed = Pick("Start at", choices.menus, kPlaces, 2, 0);
++    ImGui::EndDisabled();
++    if (choices.menus != 0) {
++        ImGui::TextDisabled("Both start at the title, with player 1's saves, and choose there.");
++    }
++    ImGui::BeginDisabled(!hosts || shared.start || choices.menus != 0);
+     int chapter = choices.chapter, episode = choices.episode;
+-    bool changed = NewBloodQuickStart::ChooseOperation("Operation##online", chapter, episode);
++    changed |= NewBloodQuickStart::ChooseOperation("Operation##online", chapter, episode);
+     choices.chapter = static_cast<uint8_t>(chapter);
+     choices.episode = static_cast<uint8_t>(episode);
+     changed |= Pick("Difficulty", choices.difficulty, kDifficulties, 3, 1);
+@@ -689,6 +814,8 @@ void DrawRoom(Shared& shared) {
+         choices.briefing = briefing ? 1 : 0;
+         changed = true;
+     }
++    ImGui::EndDisabled();
++    ImGui::BeginDisabled(!hosts || shared.start);
+     if (hosts) {
+         ImGui::Checkbox("Choose the delay by the ping", &shared.automaticDelay);
+         if (shared.start) {
+@@ -733,7 +860,16 @@ void DrawRoom(Shared& shared) {
+     if (ImGui::Button("Leave")) {
+         shared.leave = true;
+     }
+-    ImGui::TextDisabled("The game closes and opens again to start. It uses a new save, kept apart from yours.");
++    ImGui::TextDisabled("The game closes and opens again to start. What is played online is kept apart from your saves.");
++}
++
++// Where NB_LOBBY says to go, without its first word. False if it is not written as it should.
++bool ReadWanted(std::string text, bool& hosts, std::string& address, int& port) {
++    hosts = text.rfind("host:", 0) == 0;
++    if (hosts) {
++        text = text.substr(5);
++    }
++    return (hosts && ReadPort(text, port)) || ReadPlace(text, address, port);
+ }
+ 
+ // NB_LOBBY, once.
+@@ -749,13 +885,10 @@ void BeginByItself() {
+     if (room) {
+         text = text.substr(5);
+     }
+-    const bool hosts = text.rfind("host:", 0) == 0;
++    bool hosts = false;
+     std::string address;
+     int port = 0;
+-    if (hosts) {
+-        text = text.substr(5);
+-    }
+-    if (!(hosts && ReadPort(text, port)) && !ReadPlace(text, address, port)) {
++    if (!ReadWanted(text, hosts, address, port)) {
+         std::fprintf(stderr, "[lobby] NB_LOBBY is host:<port>, host:<address>:<port> or <address>:<port>, "
+                              "with room: before it to choose in the window\n");
+         return;
+@@ -805,6 +938,133 @@ void DrawLost() {
+ 
+ bool Playing() { return Netplay::Enabled(); }
+ 
++// The window's events while the room shows. The keys are the room's: the settings overlay, which has F10 and
++// asks on Escape whether to close, does not get them. Answers the last one pressed.
++SDL_Scancode RoomEvents() {
++    SDL_Scancode pressed = SDL_SCANCODE_UNKNOWN;
++    std::vector<AuroraEvent> others;
++    for (const AuroraEvent* event = aurora_update(); event != nullptr; ++event) {
++        if (event->type != AURORA_SDL_EVENT ||
++            (event->sdl.type != SDL_EVENT_KEY_DOWN && event->sdl.type != SDL_EVENT_KEY_UP)) {
++            others.push_back(*event);
++        } else if (event->sdl.type == SDL_EVENT_KEY_DOWN && !event->sdl.key.repeat) {
++            pressed = event->sdl.key.scancode;
++        }
++        if (event->type == AURORA_NONE) {
++            break;
++        }
++    }
++    if (!others.empty()) {
++        ProcessAuroraEvents(others.data());
++    }
++    return pressed;
++}
++
++void RoomBeforeTheGame() {
++    constexpr const char* kPrefix = "direct:";
++    const char* wanted = std::getenv("NB_LOBBY");
++    if (wanted == nullptr || std::strncmp(wanted, kPrefix, std::strlen(kPrefix)) != 0) {
++        return;
++    }
++    const std::string text = wanted + std::strlen(kPrefix);
++    SetVariable("NB_LOBBY", "");
++#ifdef _WIN32
++    _putenv_s("NB_LOBBY", ""); // getenv has a copy of its own
++#endif
++    bool hosts = false;
++    std::string address;
++    int port = 0;
++    if (!TraumaCenterDisc::NewBlood() || Playing() || !ReadWanted(text, hosts, address, port)) {
++        std::fprintf(stderr, "[lobby] the room cannot open: \"%s\"\n", text.c_str());
++        return;
++    }
++    if (!LobbyRoom::Load()) {
++        std::fprintf(stderr, "[lobby] the disc's pictures for the room were not found\n");
++    }
++    g_beforeTheGame = true;
++    LobbyRoom::View view;
++    view.hosts = hosts;
++    view.spanish = RuntimeConfigFile::Language() == "spanish";
++    const auto say = [&](const char* english, const char* spanish) { return view.spanish ? spanish : english; };
++    std::string own = address.empty() && hosts && !OwnAddresses().empty() ? OwnAddresses().front() : address;
++    view.place = (own.empty() ? "" : own + ":") + std::to_string(port);
++    const std::string name = Fields().name[0] != '\0' ? Fields().name
++                             : hosts                  ? say("Player 1", "Jugador 1")
++                                                      : say("Player 2", "Jugador 2");
++    const auto begin = [&] {
++        {
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            g_shared.name = name;
++        }
++        Begin(hosts, address, port, true);
++    };
++    begin();
++    bool leaving = false;
++    while (true) {
++        const SDL_Scancode key = RoomEvents();
++        leaving = leaving || key == SDL_SCANCODE_ESCAPE;
++        Shared now;
++        {
++            const std::lock_guard<std::mutex> lock(g_mutex);
++            // Both asked to play by opening the room, so it starts as soon as it can.
++            if (g_shared.phase == Phase::Joining) {
++                g_shared.ready = g_shared.otherHere && g_shared.otherSameBuild;
++            } else if (g_shared.phase == Phase::Hosting && !g_shared.start && g_shared.otherReady &&
++                       g_shared.roundTrip >= 0.0f) {
++                g_shared.choices.delay = DelayFor(g_shared.roundTrip);
++                g_shared.start = true;
++            }
++            g_shared.leave = g_shared.leave || leaving;
++            now = g_shared;
++        }
++        if (now.phase == Phase::Launching) {
++            Launch(now, hosts);
++            continue; // it could not: the room says why
++        }
++        if (leaving && now.phase == Phase::Idle) {
++            break;
++        }
++        view.stopped = now.phase == Phase::Idle;
++        view.names[hosts ? 0 : 1] = view.stopped ? "" : name;
++        view.names[hosts ? 1 : 0] = !now.otherHere          ? ""
++                                    : now.otherName.empty() ? say("The other player", "El otro jugador")
++                                                            : now.otherName;
++        view.detail.clear();
++        if (view.stopped) {
++            view.note = say("The room is closed.", "La sala está cerrada.");
++            view.detail = now.message;
++        } else if (now.otherHere && !now.otherSameBuild) {
++            view.note = say("The two games are not the same version.", "Los dos juegos no son la misma versión.");
++            view.detail = say("Both need the same TraumaCenterNB.exe.", "Los dos necesitan el mismo TraumaCenterNB.exe.");
++        } else if (!now.otherHere) {
++            view.note = say("Waiting for the other player", "Esperando al otro jugador") +
++                        std::string(static_cast<size_t>(ImGui::GetTime() * 2.0) % 4, '.');
++        } else {
++            const bool whole = hosts || SaveIsHere(now);
++            view.note = whole ? say("Starting...", "Empezando...") : say("Receiving the save...", "Recibiendo la partida...");
++            if (now.roundTrip >= 0.0f) {
++                view.detail = "Ping: " + std::to_string(static_cast<int>(now.roundTrip)) + " ms";
++            }
++        }
++        if (aurora_begin_frame()) {
++            const LobbyRoom::Answer answer = LobbyRoom::Draw(view);
++            aurora_end_frame();
++            if (answer == LobbyRoom::Answer::Again || (view.stopped && key == SDL_SCANCODE_RETURN)) {
++                begin();
++            } else if (answer == LobbyRoom::Answer::Cancel) {
++                leaving = true;
++            }
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(8));
++    }
++    if (g_thread.joinable()) {
++        g_thread.join();
++    }
++    const std::lock_guard<std::mutex> lock(g_mutex);
++    g_beforeTheGame = false;
++    g_shared = {};
++}
++
+ bool AsksForTheBar() {
+     if (!TraumaCenterDisc::NewBlood() || Playing()) {
+         return false;
+diff --git a/runtime/src/hle/bluetooth/lobby_room.cpp b/runtime/src/hle/bluetooth/lobby_room.cpp
+new file mode 100644
+index 0000000..6999645
+--- /dev/null
++++ b/runtime/src/hle/bluetooth/lobby_room.cpp
+@@ -0,0 +1,377 @@
++// The files, both big-endian:
++//   - A .tpx is a list of pictures and one of pieces of them. At 4 how many pieces, at 8 where they are, at
++//     12 how many pictures. A picture's record (0x20 bytes from 0x20 on) has at 4 where its TPL is. A
++//     piece's (0x60 bytes) has which picture at 4 and its x, y, width and height at 8. The TPL's palette
++//     is not one of Nintendo's: 32 bits a colour, first the green and blue of all, then alpha and red.
++//   - font.brfnt is Nintendo's font format, with 4 bits a pixel.
++// The game's pictures are 640x480 and shown in 16:9, so everything here is drawn in that measure too.
++
++#include "bluetooth/lobby_room.h"
++
++#include "runtime_config.h"
++
++#include <aurora/imgui.h>
++#include <imgui.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <optional>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace LobbyRoom {
++namespace {
++
++using Bytes = std::vector<uint8_t>;
++
++constexpr float kWidth = 640.0f;
++constexpr float kHeight = 480.0f;
++
++struct Texture {
++    ImTextureID id{};
++    int width = 0;
++    int height = 0;
++};
++struct Piece {
++    Texture texture;
++    float x = 0, y = 0, width = 0, height = 0;
++};
++// The pieces of k_saveload00.tpx used here, by their place in it.
++enum : size_t {
++    kBackground = 0,
++    kBar = 1,
++    kPlate = 6,
++    kPlateEdge = 7,
++    kPlateShadow = 8,
++    kOk = 10,
++    kCancel = 11,
++    kNumber = 15, // and the 2 after it
++    kRing = 37,
++    kRingGreen = 38,
++    kPieces = 43,
++};
++
++Bytes g_file;
++Bytes g_font;
++std::vector<Piece> g_pieces;
++
++struct Glyph {
++    int sheet = 0;
++    float x = 0, y = 0;
++    int left = 0, width = 0, advance = 0;
++};
++std::vector<Texture> g_sheets;
++std::unordered_map<uint32_t, Glyph> g_glyphs;
++float g_cellHeight = 24.0f;
++
++// Reading outside the file answers 0, so a file that is not as expected only looks wrong.
++uint32_t Read(const Bytes& file, size_t at, int bytes) {
++    uint32_t value = 0;
++    for (int i = 0; i < bytes; ++i) {
++        value = value << 8 | (at + i < file.size() ? file[at + i] : 0u);
++    }
++    return value;
++}
++uint32_t Read16(const Bytes& file, size_t at) { return Read(file, at, 2); }
++uint32_t Read32(const Bytes& file, size_t at) { return Read(file, at, 4); }
++
++Bytes ReadFile(const std::filesystem::path& path) {
++    std::ifstream file(path, std::ios::binary);
++    return Bytes(std::istreambuf_iterator<char>(file), {});
++}
++
++// The game's pictures come in tiles of 32 bytes: 8x8 of 4 bits a pixel or 8x4 of 8.
++template <typename Colour>
++Texture Upload(const Bytes& file, size_t at, int width, int height, bool eightBits, Colour colour) {
++    if (width <= 0 || height <= 0 || width > 1024 || height > 1024) {
++        return {};
++    }
++    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
++    const int tileHeight = eightBits ? 4 : 8;
++    for (int top = 0; top < height; top += tileHeight) {
++        for (int left = 0; left < width; left += 8) {
++            for (int i = 0; i < 8 * tileHeight; ++i) {
++                const uint32_t byte = Read(file, at + (eightBits ? i : i / 2), 1);
++                const uint32_t value = eightBits ? byte : (i & 1) != 0 ? byte & 15u : byte >> 4;
++                const int x = left + i % 8, y = top + i / 8;
++                if (x < width && y < height) {
++                    colour(value, &pixels[(static_cast<size_t>(y) * width + x) * 4]);
++                }
++            }
++            at += 32;
++        }
++    }
++    return {aurora_imgui_add_texture(width, height, pixels.data()), width, height};
++}
++
++Texture LoadPicture(const Bytes& file, uint32_t which) {
++    const size_t tpl = Read32(file, 0x20 + which * 0x20 + 4);
++    const size_t table = tpl + Read32(file, tpl + 8);
++    const size_t image = tpl + Read32(file, table);
++    const size_t palette = tpl + Read32(file, table + 4);
++    const uint32_t colours = Read16(file, palette);
++    const size_t first = tpl + Read32(file, palette + 8);
++    constexpr uint32_t kEightBits = 9;
++    return Upload(file, tpl + Read32(file, image + 8), static_cast<int>(Read16(file, image + 2)),
++                  static_cast<int>(Read16(file, image)), Read32(file, image + 4) == kEightBits,
++                  [&](uint32_t value, uint8_t* pixel) {
++                      const size_t one = first + value * 2, two = one + colours * 2;
++                      pixel[0] = static_cast<uint8_t>(Read(file, two + 1, 1));
++                      pixel[1] = static_cast<uint8_t>(Read(file, one, 1));
++                      pixel[2] = static_cast<uint8_t>(Read(file, one + 1, 1));
++                      pixel[3] = static_cast<uint8_t>(Read(file, two, 1));
++                  });
++}
++
++void UploadPictures() {
++    std::unordered_map<uint32_t, Texture> pictures;
++    const size_t pieces = Read32(g_file, 8);
++    for (size_t i = 0; i < kPieces; ++i) {
++        const size_t at = pieces + i * 0x60;
++        const uint32_t which = Read16(g_file, at + 4);
++        if (!pictures.contains(which)) {
++            pictures[which] = LoadPicture(g_file, which);
++        }
++        g_pieces.push_back({pictures[which], static_cast<float>(Read16(g_file, at + 8)),
++                            static_cast<float>(Read16(g_file, at + 10)), static_cast<float>(Read16(g_file, at + 12)),
++                            static_cast<float>(Read16(g_file, at + 14))});
++    }
++}
++
++void UploadFont() {
++    constexpr uint32_t kGlyphs = 0x54474C50, kWidths = 0x43574448, kCodes = 0x434D4150; // TGLP, CWDH, CMAP
++    int cellWidth = 0, columns = 1, rows = 1;
++    std::unordered_map<uint32_t, uint32_t> codes; // a letter's place in the font
++    size_t widths = 0;
++    size_t at = Read16(g_font, 12);
++    for (uint32_t section = 0; section < Read16(g_font, 14); ++section) {
++        const uint32_t name = Read32(g_font, at);
++        if (name == kGlyphs) {
++            cellWidth = static_cast<int>(Read(g_font, at + 8, 1));
++            g_cellHeight = static_cast<float>(Read(g_font, at + 9, 1));
++            const uint32_t size = Read32(g_font, at + 12);
++            columns = std::max(1, static_cast<int>(Read16(g_font, at + 20)));
++            rows = std::max(1, static_cast<int>(Read16(g_font, at + 22)));
++            for (uint32_t sheet = 0; sheet < std::min(Read16(g_font, at + 16), 16u); ++sheet) {
++                g_sheets.push_back(Upload(g_font, Read32(g_font, at + 28) + sheet * size,
++                                          static_cast<int>(Read16(g_font, at + 24)),
++                                          static_cast<int>(Read16(g_font, at + 26)), false,
++                                          [](uint32_t value, uint8_t* pixel) {
++                                              pixel[0] = pixel[1] = pixel[2] = 255;
++                                              pixel[3] = static_cast<uint8_t>(value * 17);
++                                          }));
++            }
++        } else if (name == kWidths) {
++            widths = at + 16;
++        } else if (name == kCodes) {
++            const uint32_t from = Read16(g_font, at + 8), to = Read16(g_font, at + 10), kind = Read16(g_font, at + 12);
++            constexpr uint32_t kNone = 0xFFFF;
++            if (kind == 2) {
++                for (uint32_t i = 0; i < Read16(g_font, at + 20); ++i) {
++                    codes[Read16(g_font, at + 22 + i * 4)] = Read16(g_font, at + 24 + i * 4);
++                }
++            }
++            for (uint32_t code = from; kind < 2 && code <= to && code < kNone; ++code) {
++                const uint32_t glyph = kind == 0 ? Read16(g_font, at + 20) + code - from
++                                                 : Read16(g_font, at + 20 + (code - from) * 2);
++                if (glyph != kNone) {
++                    codes[code] = glyph;
++                }
++            }
++        }
++        at += std::max(8u, Read32(g_font, at + 4));
++    }
++    for (const auto& [code, index] : codes) {
++        const int inSheet = static_cast<int>(index) % (columns * rows);
++        const size_t width = widths + index * 3;
++        g_glyphs[code] = {static_cast<int>(index) / (columns * rows),
++                          static_cast<float>(inSheet % columns * (cellWidth + 1) + 1),
++                          static_cast<float>(inSheet / columns) * (g_cellHeight + 1) + 1,
++                          static_cast<int8_t>(Read(g_font, width, 1)), static_cast<int>(Read(g_font, width + 1, 1)),
++                          static_cast<int8_t>(Read(g_font, width + 2, 1))};
++    }
++}
++
++// Where the game's 640x480 go in the window: the largest 16:9 in it.
++struct Canvas {
++    ImDrawList* list = nullptr;
++    float left = 0, top = 0, scaleX = 1, scaleY = 1;
++    ImVec2 At(float x, float y) const { return {left + x * scaleX, top + y * scaleY}; }
++};
++Canvas g_canvas;
++
++void Show(size_t which, float x, float y, float width = 0, float height = 0, ImU32 tint = IM_COL32_WHITE) {
++    if (which >= g_pieces.size() || g_pieces[which].texture.width == 0) {
++        return;
++    }
++    const Piece& piece = g_pieces[which];
++    const auto w = static_cast<float>(piece.texture.width), h = static_cast<float>(piece.texture.height);
++    g_canvas.list->AddImage(piece.texture.id, g_canvas.At(x, y),
++                            g_canvas.At(x + (width > 0 ? width : piece.width), y + (height > 0 ? height : piece.height)),
++                            {piece.x / w, piece.y / h}, {(piece.x + piece.width) / w, (piece.y + piece.height) / h}, tint);
++}
++
++// The next letter of a UTF-8 text.
++uint32_t NextLetter(const std::string& text, size_t& at) {
++    const auto first = static_cast<uint8_t>(text[at++]);
++    int more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0 ? 1 : 0;
++    uint32_t letter = more == 0 ? first : first & (0x3Fu >> more);
++    for (; more > 0 && at < text.size(); --more) {
++        letter = letter << 6 | (static_cast<uint8_t>(text[at++]) & 0x3Fu);
++    }
++    return letter;
++}
++
++float Write(const std::string& text, float x, float y, float size, ImU32 colour, bool draw = true) {
++    if (g_glyphs.empty()) {
++        const float height = size * g_cellHeight;
++        if (draw) {
++            g_canvas.list->AddText(nullptr, height * g_canvas.scaleY, g_canvas.At(x, y), colour, text.c_str());
++        }
++        return ImGui::GetFont()->CalcTextSizeA(height * g_canvas.scaleY, 1e6f, 0.0f, text.c_str()).x / g_canvas.scaleX;
++    }
++    const float start = x;
++    for (size_t at = 0; at < text.size();) {
++        auto found = g_glyphs.find(NextLetter(text, at));
++        if (found == g_glyphs.end() && (found = g_glyphs.find('?')) == g_glyphs.end()) {
++            continue;
++        }
++        const Glyph& glyph = found->second;
++        if (draw && glyph.sheet < static_cast<int>(g_sheets.size()) && glyph.width > 0) {
++            const Texture& sheet = g_sheets[static_cast<size_t>(glyph.sheet)];
++            const auto w = static_cast<float>(sheet.width), h = static_cast<float>(sheet.height);
++            const float left = x + static_cast<float>(glyph.left) * size;
++            const auto width = static_cast<float>(glyph.width);
++            g_canvas.list->AddImage(sheet.id, g_canvas.At(left, y),
++                                    g_canvas.At(left + width * size, y + g_cellHeight * size), {glyph.x / w, glyph.y / h},
++                                    {(glyph.x + width) / w, (glyph.y + g_cellHeight) / h}, colour);
++        }
++        x += static_cast<float>(glyph.advance) * size;
++    }
++    return x - start;
++}
++
++void WriteCentred(const std::string& text, float y, float size, ImU32 colour) {
++    const float width = Write(text, 0, 0, size, colour, false);
++    const float fitting = width > 600.0f ? size * 600.0f / width : size;
++    Write(text, (kWidth - std::min(width, 600.0f)) * 0.5f, y, fitting, colour);
++}
++
++// Whether the mouse is there, in the game's measure.
++bool Over(float x, float y, float width, float height) {
++    return ImGui::IsMouseHoveringRect(g_canvas.At(x, y), g_canvas.At(x + width, y + height), false);
++}
++
++bool Button(size_t which, float x, float y) {
++    constexpr float kGrow = 1.12f;
++    const float width = 74, height = 30;
++    const bool over = Over(x, y, width, height);
++    const float scale = over ? kGrow : 1.0f;
++    Show(which, x - width * (scale - 1) * 0.5f, y - height * (scale - 1) * 0.5f, width * scale, height * scale);
++    return over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
++}
++
++constexpr ImU32 kInk = IM_COL32(40, 44, 52, 255);
++constexpr ImU32 kFaint = IM_COL32(110, 118, 128, 255);
++constexpr ImU32 kLight = IM_COL32(240, 244, 248, 255);
++
++} // namespace
++
++bool Load() {
++    const std::filesystem::path files = RuntimeConfigFile::ResolvedDvdRoot() / "files";
++    g_file = ReadFile(files / "sprite" / "saveload" / "eng" / "k_saveload00.tpx");
++    g_font = ReadFile(files / "font" / "font.brfnt");
++    if (Read32(g_file, 4) < kPieces) {
++        g_file.clear();
++    }
++    if (Read32(g_font, 0) != 0x52464E54) { // "RFNT"
++        g_font.clear();
++    }
++    return !g_file.empty() && !g_font.empty();
++}
++
++Answer Draw(const View& view) {
++    if (!g_file.empty() && g_pieces.empty()) {
++        UploadPictures();
++    }
++    if (!g_font.empty() && g_glyphs.empty()) {
++        UploadFont();
++    }
++    const ImGuiViewport* viewport = ImGui::GetMainViewport();
++    const float width = std::min(viewport->Size.x, viewport->Size.y * 16.0f / 9.0f);
++    const float height = width * 9.0f / 16.0f;
++    g_canvas = {ImGui::GetBackgroundDrawList(), viewport->Pos.x + (viewport->Size.x - width) * 0.5f,
++                viewport->Pos.y + (viewport->Size.y - height) * 0.5f, width / kWidth, height / kHeight};
++    g_canvas.list->AddRectFilled(viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y},
++                                 IM_COL32(8, 10, 14, 255));
++    g_canvas.list->AddRectFilled(g_canvas.At(0, 0), g_canvas.At(kWidth, kHeight), IM_COL32(222, 230, 234, 255));
++    Show(kBackground, 0, 0, kWidth, kHeight);
++    const auto say = [&](const char* english, const char* spanish) { return view.spanish ? spanish : english; };
++
++    constexpr float kBarHeight = 58;
++    for (const float y : {0.0f, kHeight - kBarHeight}) {
++        g_canvas.list->AddRectFilled(g_canvas.At(0, y), g_canvas.At(kWidth, y + kBarHeight), IM_COL32(34, 38, 46, 255));
++        Show(kBar, 0, y, kWidth, kBarHeight);
++    }
++    Write(say("Online Co-Op", "Cooperativo en línea"), 28, 14, 1.25f, kInk);
++
++    WriteCentred(view.hosts ? say("Tell the other player this address:", "Dile esta dirección al otro jugador:")
++                            : say("Joining:", "Entrando a:"), 74, 0.8f, kFaint);
++    constexpr float kPlaceY = 94;
++    const bool overPlace = view.hosts && !view.place.empty() && Over(120, kPlaceY, 400, 30);
++    WriteCentred(view.place, kPlaceY, 1.15f, overPlace ? IM_COL32(20, 110, 170, 255) : kInk);
++    static double s_copied = -10.0;
++    if (overPlace && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
++        ImGui::SetClipboardText(view.place.c_str());
++        s_copied = ImGui::GetTime();
++    }
++    if (view.hosts && !view.place.empty()) {
++        WriteCentred(ImGui::GetTime() - s_copied < 2.0 ? say("Copied", "Copiada") : say("Click it to copy", "Haz clic para copiarla"),
++                     123, 0.6f, kFaint);
++    }
++
++    const auto pulse = static_cast<float>(0.5 + 0.5 * std::sin(ImGui::GetTime() * 4.0));
++    for (size_t player = 0; player < 2; ++player) {
++        const float x = 82, y = 150 + static_cast<float>(player) * 106;
++        const bool here = !view.names[player].empty();
++        Show(kPlateShadow, x + 3, y + 54, 0, 0, IM_COL32(255, 255, 255, 150));
++        Show(kPlate, x, y, 0, 0, here ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 120));
++        if (here) {
++            Show(kPlateEdge, x, y);
++        }
++        Show(here ? kRingGreen : kRing, x + 1, y + 24, 0, 0,
++             here ? IM_COL32_WHITE : IM_COL32(255, 255, 255, static_cast<int>(90 + 120 * pulse)));
++        Show(kNumber + player, x + 1, y + 24);
++        // The dark strip of the plate is where the game writes the name.
++        g_canvas.list->AddRectFilled(g_canvas.At(x + 53, y + 28), g_canvas.At(x + 293, y + 57), IM_COL32(48, 53, 62, 255));
++        const std::string name = here ? view.names[player]
++                                      : say("Waiting...", "Esperando...");
++        const float long_ = Write(name, 0, 0, 1, kLight, false);
++        Write(name, x + 62, y + 31, std::min(0.95f, 222.0f / std::max(long_, 1.0f)), here ? kLight : IM_COL32(170, 178, 188, 255));
++        Write(player == 0 ? say("Player 1", "Jugador 1") : say("Player 2", "Jugador 2"), x + 60, y + 62, 0.7f, kFaint);
++        if (here) {
++            const std::string ready = say("Ready", "Listo");
++            Write(ready, x + 445 - Write(ready, 0, 0, 0.9f, kInk, false), y + 34, 0.9f, IM_COL32(40, 140, 60, 255));
++        }
++    }
++
++    WriteCentred(view.note, 362, 0.85f, kInk);
++    WriteCentred(view.detail, 388, 0.65f, kFaint);
++
++    Answer answer = Answer::None;
++    if (view.stopped && Button(kOk, 462, kHeight - 44)) {
++        answer = Answer::Again;
++    }
++    if (Button(kCancel, 546, kHeight - 44)) {
++        answer = Answer::Cancel;
++    }
++    return answer;
++}
++
++} // namespace LobbyRoom
+diff --git a/runtime/src/hle/game_mods/new_blood_quick_start.cpp b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+index 6c72120..56cc239 100644
+--- a/runtime/src/hle/game_mods/new_blood_quick_start.cpp
++++ b/runtime/src/hle/game_mods/new_blood_quick_start.cpp
+@@ -30,6 +30,7 @@
+ // las funciones del propio juego: la carga de partida, el paso que empieza un episodio y el número de
+ // parte que escribe el menú de pruebas de los desarrolladores.
+ 
++#include "bluetooth/lobby.h"
+ #include "guest_abi/cpu_context.h"
+ #include "guest_abi/dispatch.h"
+ #include "guest_function_imports.h"
+@@ -528,6 +529,12 @@ bool RunEpisodeSetUp(CpuContext* ctx) {
+     constexpr uint32_t kStepStart = 0x12u;
+     const uint32_t screen = ctx->gpr[3];
+     NewBloodSecondOpinion::End();
++    if (Lobby::Playing() && !g_asked.load(std::memory_order_relaxed)) {
++        // Online there are two players, whatever the save says: "Mode" starts at "Co-Op".
++        Call(kSetPlayers, ctx, {1});
++        Call(kKeepRemote, ctx, {1});
++        ctx->gpr[3] = screen;
++    }
+     if ((Memory::Read32(screen + kFlags) & 7u) == 0 || (Memory::Read32(screen + kFlags) & 4u) != 0) {
+         return false;
+     }
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 0e700b3..cc8f0b8 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -118,6 +118,7 @@ static bool HasQualcommGpu() {
+ }
+ #endif
+ 
++#include "bluetooth/lobby.h"
+ #include "det_clock.h"
+ #include "timebase_contract.h"
+ #include "abi_bridge.h"
+@@ -1599,6 +1600,7 @@ int RuntimeMain(int argc, char** argv) {
+         UpdateMkwDynamicAspectSurface(auroraInfo.windowSize.native_fb_width,
+                                       auroraInfo.windowSize.native_fb_height);
+         settings_overlay::InitializeRuntimeSettings();
++        Lobby::RoomBeforeTheGame();
+         // The deterministic mode online play needs, off unless asked for: the console's clock starts at
+         // the same instant (2026-01-01) in every run.
+         if (std::getenv("NB_DET") != nullptr) {

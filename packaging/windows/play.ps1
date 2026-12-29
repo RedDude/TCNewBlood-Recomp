@@ -14,24 +14,24 @@ WiiCompiled does for Mario Kart Wii:
 
 The next time only what changed is compiled again, so it starts much sooner.
 
-Second Opinion's European disc (RKDP01) can be added too. It is not built: it is extracted to
-Disc\RKDP01, and New Blood reads Second Opinion's operations from there
+Second Opinion's disc, European (RKDP01) or USA (RKDEEB), can be added too. It is not built: it is extracted to
+Disc\<its ID>, and New Blood reads Second Opinion's operations from there
 (docs/SECOND_OPINION_IN_NEW_BLOOD.md). UserData\discs.txt remembers both discs.
 
 El paquete no trae código del juego. Este script hace el juego en tu computadora, como hace
 WiiCompiled con Mario Kart Wii: el traductor convierte tu main.dol en C++, el compilador que viene en
 el paquete lo compila junto con el runtime de WiiCompiled, y el juego queda en Game\NewBlood, con su
 configuración en UserData\Config.toml. La siguiente vez solo se compila lo que cambió. También se
-puede agregar el disco europeo de Second Opinion (RKDP01): no se compila, solo se extrae, y New Blood
+puede agregar el disco de Second Opinion, europeo (RKDP01) o de EE. UU. (RKDEEB): no se compila, solo se extrae, y New Blood
 lee de ahí sus cirugías.
 
 .PARAMETER Disc
 Your disc image (.rvz, .iso, .wbfs, .wia, .ciso or .gcz), as Dolphin plays it: New Blood's European
-disc (RK2P01), or Second Opinion's (RKDP01) to add its operations. The script extracts it once to
+disc (RK2P01), or Second Opinion's (RKDP01 or RKDEEB) to add its operations. The script extracts it once to
 Disc\ with nodtool, the same tool WiiCompiled uses. A folder already extracted by Dolphin (the one
 with sys\main.dol, sys\fst.bin and files\) works too. Asked for if left out, and remembered after that.
 Tu imagen del disco (.rvz, .iso, .wbfs, .wia, .ciso o .gcz), la misma con la que juegas en Dolphin: la
-europea de New Blood (RK2P01), o la de Second Opinion (RKDP01) para agregar sus cirugías. El script la
+europea de New Blood (RK2P01), o la de Second Opinion (RKDP01 o RKDEEB) para agregar sus cirugías. El script la
 extrae una vez a Disc\ con nodtool, la herramienta que usa WiiCompiled. También sirve una carpeta ya
 extraída con Dolphin (la que tiene sys\main.dol, sys\fst.bin y files\).
 
@@ -74,10 +74,11 @@ $extracted = Join-Path $root 'Disc'
 # El disco que el paquete compila: el de New Blood.
 $gameId = 'RK2P01'
 $discInfo = @{ Name = 'NewBlood'; Exe = 'TraumaCenterNB.exe'; Folder = 'projects\trauma-center-nb-europe'; GuestRegion = 5; Entry = '0x8000403C' }
-# Second Opinion's European disc is only read, for its operations in New Blood; it is never built.
-# El disco europeo de Second Opinion solo se lee, por sus cirugías; nunca se compila.
-$secondOpinionId = 'RKDP01'
-$knownIds = @($gameId, $secondOpinionId)
+# Second Opinion's disc is only read, for its operations in New Blood; it is never built. The European
+# one has New Blood's five languages and the USA one only English; the last one chosen is the one read.
+# El disco de Second Opinion solo se lee, por sus cirugías; nunca se compila. Se usa el último elegido.
+$secondOpinionIds = @('RKDP01', 'RKDEEB')
+$knownIds = @($gameId) + $secondOpinionIds
 
 # WiiCompiled's own helpers: Invoke-Checked, the configure flags, the precompiled package check.
 . (Join-Path $workspace 'NativeBuildFlags.ps1')
@@ -142,8 +143,8 @@ function Write-DiscList([hashtable]$List) {
 function Get-WrongDiscMessage([string]$Id) {
     # The launcher looks for "This disc is " (PrepareWithoutWindow).
     if (-not $Id) { $Id = 'unknown' }
-    return "This disc is $Id; the package is for Trauma Center: New Blood, Europe (RK2P01), and Second Opinion, Europe (RKDP01), adds its operations. " +
-        "/ Este disco es $Id; el paquete es para New Blood de Europa (RK2P01), y Second Opinion de Europa (RKDP01) agrega sus cirugías."
+    return "This disc is $Id; the package is for Trauma Center: New Blood, Europe (RK2P01), and Second Opinion, Europe (RKDP01) or USA (RKDEEB), adds its operations. " +
+        "/ Este disco es $Id; el paquete es para New Blood de Europa (RK2P01), y Second Opinion de Europa (RKDP01) o de EE. UU. (RKDEEB) agrega sus cirugías."
 }
 
 function Expand-DiscImage([string]$Image) {
@@ -269,9 +270,11 @@ $knownDiscs = Read-DiscList
 if (-not $Disc -and -not $knownDiscs.ContainsKey($gameId)) { $Disc = Select-DiscImage }
 if ($Disc) {
     $chosen = Resolve-Disc $Disc
+    $isSecondOpinion = $secondOpinionIds -contains $chosen.Id
+    if ($isSecondOpinion) { foreach ($id in $secondOpinionIds) { $knownDiscs.Remove($id) } }
     $knownDiscs[$chosen.Id] = $chosen.Path
     Write-DiscList $knownDiscs
-    if ($chosen.Id -eq $secondOpinionId) {
+    if ($isSecondOpinion) {
         Write-Host "Second Opinion's operations are now in New Blood / Las cirugías de Second Opinion ya están en New Blood"
     }
 }
@@ -284,7 +287,8 @@ $discRoot = (Resolve-RememberedDisc $gameId).Root
 # Second Opinion's disc only adds operations, so New Blood is built and played without it when it is gone.
 # El de Second Opinion solo agrega cirugías: si ya no está, New Blood se juega sin ellas.
 $secondOpinionRoot = ''
-if ($knownDiscs.ContainsKey($secondOpinionId)) {
+$secondOpinionId = $secondOpinionIds | Where-Object { $knownDiscs.ContainsKey($_) } | Select-Object -First 1
+if ($secondOpinionId) {
     try {
         $secondOpinionRoot = (Resolve-RememberedDisc $secondOpinionId).Root
     } catch {
@@ -573,7 +577,7 @@ $text = Set-ConfigPath $text 'dvd_root' $discRoot
 # written by hand stays while no Second Opinion disc was chosen here.
 if ($secondOpinionRoot) {
     $text = Set-ConfigPath $text 'second_opinion_root' $secondOpinionRoot
-} elseif ($knownDiscs.ContainsKey($secondOpinionId)) {
+} elseif ($secondOpinionId) {
     $text = [regex]::Replace($text, '(?m)^[ \t]*second_opinion_root\s*=[^\r\n]*\r?\n?', '')
 }
 # UTF-8 without the byte order mark that Windows PowerShell's Set-Content would put first.

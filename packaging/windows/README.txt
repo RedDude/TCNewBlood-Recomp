@@ -7,7 +7,7 @@ This package has no game in it. It builds the game on your computer from your ow
 (RK2P01, the European release of New Blood), with WiiCompiled's runtime and no emulator.
 The USA disc of New Blood is not supported.
 
-Second Opinion's European disc (RKDP01) is optional. Add it in the launcher too and its
+Second Opinion's disc, European (RKDP01) or USA (RKDEEB, only in English), is optional. Add it in the launcher too and its
 operations can be played inside New Blood, with the NB button on the episode screen. The
 package does not build Second Opinion as a game of its own.
 
@@ -64,7 +64,8 @@ Este paquete no trae el juego. Lo compila en tu computadora desde tu propio disc
 (RK2P01, la versión europea de New Blood), con el runtime de WiiCompiled y sin emulador. El
 disco de EE. UU. de New Blood no es compatible.
 
-El disco europeo de Second Opinion (RKDP01) es opcional. Agrégalo también en el launcher y sus
+El disco de Second Opinion, europeo (RKDP01) o de EE. UU. (RKDEEB, solo en inglés), es
+opcional. Agrégalo también en el launcher y sus
 cirugías se juegan dentro de New Blood, con el botón NB de la pantalla de episodios. El paquete
 no compila Second Opinion como juego aparte.
 

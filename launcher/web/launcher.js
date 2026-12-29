@@ -10,6 +10,8 @@
 //   { cmd: 'chooseDisc' }                    ask for a disc image, remember it and prepare it (New
 //                                            Blood's; Second Opinion's only adds its operations)
 //   { cmd: 'play' } | { cmd: 'prepare' }     prepare (quick when nothing changed); play also starts it
+//   { cmd: 'online', mode, name, address, port }  play, in a room of the game's lobby (F10 > Online):
+//                                            mode 'create' opens one on that port, 'join' goes to address
 //   { cmd: 'rebuild' }                       prepare everything again (play.ps1 -Rebuild)
 //   { cmd: 'cancel' }                        stop the preparation
 //   { cmd: 'setOption', key, value }         one setting of Config.toml (OPTION_KEYS below)
@@ -40,17 +42,24 @@ const STRINGS = {
   en: {
     tagline: 'PC PORT', language: 'Language', minimize: 'Minimize', close: 'Close',
     stepLabel: 'Step', stepDisc: 'Disc', stepPrepare: 'Prepare', stepPlay: 'Play',
+    online: 'Online', onlineCaps: 'ONLINE', onlineName: 'Your name', onlineCreate: 'CREATE A GAME', onlineJoin: 'JOIN A GAME',
+    onlinePort: 'Port (UDP)', onlineAddress: 'The other player\u2019s address', onlineCreateButton: 'Create', onlineJoinButton: 'Join',
+    onlineCreateHint: 'A room opens with the address to give the other player. When they join, the game starts and you choose in its menus.',
+    onlineJoinHint: 'The room opens and the game starts by itself, with the other player\u2019s saves.',
+    onlineBadAddress: 'Write the address the other player sees, such as 192.168.0.10:27500.', onlineBadPort: 'The port is a number from 1 to 65535.',
+    onlineNotes: ['Both need the same version of the game.', 'Over the internet, the one who creates must open that UDP port in their router, or both can use Tailscale or ZeroTier.',
+      'Being tested: it has not been tried between two PCs yet. Second Opinion\u2019s operations are not online.'],
     options: 'Options', optionsCaps: 'OPTIONS', controls: 'Controls', controlsCaps: 'CONTROLS', mods: 'Mods', modsCaps: 'MODS',
     sideNote: 'The same options are inside the game, on F10.',
     discTitle: 'Choose your disc',
     discBody: 'Use your own copy of Trauma Center: New Blood for Wii. The port builds the game from it and ships nothing from the disc.',
     dropHere: 'Drop your .rvz or .iso file here', browse: 'Find disc…', orDrop: 'or drop it on this plate',
     yourDiscs: 'Your discs:',
-    discNewBlood: 'Trauma Center: New Blood (Europe)', discSecondOpinion: 'Trauma Center: Second Opinion (Europe)',
+    discNewBlood: 'Trauma Center: New Blood (Europe)', discSecondOpinion: 'Trauma Center: Second Opinion', discRegion: { RKDP01: ' (Europe)', RKDEEB: ' (USA)' },
     notAdded: 'Not added yet', built: 'PREPARED', notBuilt: 'NOT PREPARED', optional: 'OPTIONAL', added: 'ADDED', notFound: 'NOT FOUND',
     secondOpinionMissing: 'Add it to play its operations in New Blood', secondOpinionAdded: 'Second Opinion\u2019s operations are now in New Blood: the NB button on the episode screen.',
     secondOpinionFirst: 'Second Opinion\u2019s disc was added. Now choose New Blood\u2019s.',
-    compatible: 'New Blood, Europe (RK2P01), is the game. Second Opinion, Europe (RKDP01), is optional: its operations can be played inside New Blood.',
+    compatible: 'New Blood, Europe (RK2P01), is the game. Second Opinion, Europe (RKDP01) or USA (RKDEEB, only in English), is optional: its operations are played inside New Blood.',
     private: 'Your disc never leaves your computer.', back: 'Back',
     prepTitle: 'Preparing the game', ghostProgress: 'Progress',
     prepLine1: 'The first time takes several minutes.', prepLine2: 'After that the game opens straight away.',
@@ -114,17 +123,24 @@ const STRINGS = {
   es: {
     tagline: 'PORT PARA PC', language: 'Idioma', minimize: 'Minimizar', close: 'Cerrar',
     stepLabel: 'Paso', stepDisc: 'Disco', stepPrepare: 'Preparar', stepPlay: 'Jugar',
+    online: 'En línea', onlineCaps: 'EN LÍNEA', onlineName: 'Tu nombre', onlineCreate: 'CREAR UNA PARTIDA', onlineJoin: 'ENTRAR A UNA PARTIDA',
+    onlinePort: 'Puerto (UDP)', onlineAddress: 'La dirección del otro jugador', onlineCreateButton: 'Crear', onlineJoinButton: 'Entrar',
+    onlineCreateHint: 'Se abre una sala con la dirección para el otro jugador. Cuando entra, el juego empieza y eliges en sus menús.',
+    onlineJoinHint: 'Se abre la sala y el juego empieza solo, con las partidas del otro jugador.',
+    onlineBadAddress: 'Escribe la dirección que ve el otro jugador, como 192.168.0.10:27500.', onlineBadPort: 'El puerto es un número del 1 al 65535.',
+    onlineNotes: ['Los dos necesitan la misma versión del juego.', 'Por internet, quien crea la partida debe abrir ese puerto UDP en su router, o los dos pueden usar Tailscale o ZeroTier.',
+      'En pruebas: todavía no se probó entre dos PC. Las cirugías de Second Opinion no están en línea.'],
     options: 'Opciones', optionsCaps: 'OPCIONES', controls: 'Controles', controlsCaps: 'CONTROLES', mods: 'Mods', modsCaps: 'MODS',
     sideNote: 'Las mismas opciones están dentro del juego, en F10.',
     discTitle: 'Elige tu disco',
     discBody: 'Usa tu propia copia de Trauma Center: New Blood para Wii. El port arma el juego a partir de ella y no trae nada del disco.',
     dropHere: 'Arrastra aquí el archivo .rvz o .iso', browse: 'Buscar disco…', orDrop: 'o suéltalo sobre esta placa',
     yourDiscs: 'Tus discos:',
-    discNewBlood: 'Trauma Center: New Blood (Europa)', discSecondOpinion: 'Trauma Center: Second Opinion (Europa)',
+    discNewBlood: 'Trauma Center: New Blood (Europa)', discSecondOpinion: 'Trauma Center: Second Opinion', discRegion: { RKDP01: ' (Europa)', RKDEEB: ' (EE. UU.)' },
     notAdded: 'Todavía no está', built: 'PREPARADO', notBuilt: 'SIN PREPARAR', optional: 'OPCIONAL', added: 'AGREGADO', notFound: 'NO SE ENCONTRÓ',
     secondOpinionMissing: 'Agrégalo para jugar sus cirugías en New Blood', secondOpinionAdded: 'Las cirugías de Second Opinion ya están en New Blood: el botón NB de la pantalla de episodios.',
     secondOpinionFirst: 'Se agregó el disco de Second Opinion. Ahora elige el de New Blood.',
-    compatible: 'El juego es New Blood de Europa (RK2P01). Second Opinion de Europa (RKDP01) es opcional: sus cirugías se juegan dentro de New Blood.',
+    compatible: 'El juego es New Blood de Europa (RK2P01). Second Opinion de Europa (RKDP01) o de EE. UU. (RKDEEB, solo en inglés) es opcional: sus cirugías se juegan dentro de New Blood.',
     private: 'Tu disco no sale de tu computadora.', back: 'Volver',
     prepTitle: 'Preparando el juego', ghostProgress: 'Progreso',
     prepLine1: 'La primera vez tarda varios minutos.', prepLine2: 'Después el juego se abre directo.',
@@ -189,7 +205,9 @@ const STRINGS = {
 
 // The disc the package builds (packaging/windows/play.ps1), and the one New Blood only reads, for its
 // operations.
-const NEW_BLOOD = 'RK2P01', SECOND_OPINION = 'RKDP01';
+const NEW_BLOOD = 'RK2P01', SECOND_OPINION = ['RKDP01', 'RKDEEB'];
+// The Second Opinion disc that was chosen, European or USA, or undefined.
+const secondOpinionId = () => SECOND_OPINION.find((id) => state.discs[id]);
 
 // The disc's five languages, each written in its own language so a player can find theirs.
 const GAME_LANGUAGES = [
@@ -306,12 +324,14 @@ const MODS = [
 const state = {
   lang: 'en', screen: null, previous: 'ready', version: '',
   status: 'notPrepared',  // 'ready' | 'notPrepared' | 'preparing'
-  discs: { RK2P01: null, RKDP01: null }, current: null,  // current: New Blood's, once it is chosen
+  discs: { RK2P01: null, RKDP01: null, RKDEEB: null }, current: null,  // current: New Blood's, once it is chosen
   stage: 0, fraction: 0, error: '', failed: false,
   options: Object.assign({}, ORIGINAL),
   controls: { keys: {}, pad: {} },
   device: 'keys', listening: null,
   wii: { state: 'idle', bluetooth: true, paired: false },
+  online: { name: '', address: '', port: '27500' },
+  onlineRequest: null,  // the last 'online' message, for "Try again" after a preparation that failed
   dropping: false,
   modSel: 0,  // the mod told in full on the Mods screen
   // Started by RecompLauncher, which updates the game itself: then the page does not look for updates.
@@ -344,7 +364,7 @@ function go(name) {
 
 function renderSide() {
   const w = t(), now = screen();
-  const stage = { disc: 0, preparing: 1, ready: 2, options: 3, controls: 3, mods: 3 }[now];
+  const stage = { disc: 0, preparing: 1, ready: 2, options: 3, controls: 3, mods: 3, online: 3 }[now];
   const names = [w.stepDisc, w.stepPrepare, w.stepPlay];
   const steps = names.map((label, i) => {
     const done = i < stage && !(stage === 3 && i === 2);
@@ -352,10 +372,11 @@ function renderSide() {
     return '<div class="step ' + cls + '"><span class="dot"></span><span class="label">' + label + '</span>' +
       (done ? '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><polyline points="2,7.5 5.5,11 12,3" fill="none" stroke="#FF5A5F" stroke-width="2.2"/></svg>' : '') + '</div>';
   }).join('');
-  const current = now === 'options' ? w.options : now === 'controls' ? w.controls : now === 'mods' ? w.mods : names[stage];
+  const current = now === 'options' ? w.options : now === 'controls' ? w.controls : now === 'mods' ? w.mods : now === 'online' ? w.online : names[stage];
   const gear = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 1.8 v2.6 M10 15.6 v2.6 M1.8 10 h2.6 M15.6 10 h2.6 M4.2 4.2 l1.8 1.8 M14 14 l1.8 1.8 M4.2 15.8 l1.8 -1.8 M14 6 l1.8 -1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   const pad = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><rect x="1.5" y="5" width="17" height="10" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6 8 v4 M4 10 h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="13.5" cy="9" r="1.2" fill="currentColor"/><circle cx="15.5" cy="11.5" r="1.2" fill="currentColor"/></svg>';
   const flask = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><path d="M7.5 2 h5 M8.5 2 v5.5 L3.5 16 a1.4 1.4 0 0 0 1.2 2 h10.6 a1.4 1.4 0 0 0 1.2 -2 L11.5 7.5 V2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M5.6 12.5 h8.8" stroke="currentColor" stroke-width="1.6"/></svg>';
+  const globe = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="8"/><ellipse cx="10" cy="10" rx="3.6" ry="8"/><path d="M2 10 h16"/></g></svg>';
   document.getElementById('side').innerHTML =
     (stage < 3 ? '<div class="numeral" aria-hidden="true">' + (stage + 1) + '</div>' : '') +
     '<div class="step-title"><span>' + w.stepLabel + '</span><span class="current">' + current + '</span></div>' +
@@ -363,6 +384,7 @@ function renderSide() {
     '<button class="nav' + (now === 'options' ? ' on' : '') + '" data-go="options">' + gear + w.options + '</button>' +
     '<button class="nav' + (now === 'controls' ? ' on' : '') + '" data-go="controls">' + pad + w.controls + '</button>' +
     '<button class="nav' + (now === 'mods' ? ' on' : '') + '" data-go="mods">' + flask + w.mods + '</button>' +
+    '<button class="nav' + (now === 'online' ? ' on' : '') + '" data-go="online">' + globe + w.online + '</button>' +
     '<div class="grow"></div><div class="side-note">' + w.sideNote + '</div>';
 }
 
@@ -371,12 +393,12 @@ function renderSide() {
 
 function renderDisc() {
   const w = t();
-  const card = (id, name, badge, path) => '<div class="disc-card' + (state.discs[id] ? '' : ' missing') + '" title="' + esc(path) + '">' +
+  const card = (known, id, name, badge, path) => '<div class="disc-card' + (known ? '' : ' missing') + '" title="' + esc(path) + '">' +
     '<span class="code">' + id + (badge ? ' · <span class="badge">' + badge + '</span>' : '') + '</span>' +
     '<span class="name">' + name + '</span><span class="path">' + esc(path) + '</span></div>';
-  const game = state.discs[NEW_BLOOD], extra = state.discs[SECOND_OPINION];
-  const cards = card(NEW_BLOOD, w.discNewBlood, game ? (game.built ? w.built : w.notBuilt) : '', game ? game.path : w.notAdded) +
-    card(SECOND_OPINION, w.discSecondOpinion, extra ? (extra.built ? w.added : w.notFound) : w.optional, extra ? extra.path : w.secondOpinionMissing);
+  const game = state.discs[NEW_BLOOD], extraId = secondOpinionId(), extra = state.discs[extraId];
+  const cards = card(game, NEW_BLOOD, w.discNewBlood, game ? (game.built ? w.built : w.notBuilt) : '', game ? game.path : w.notAdded) +
+    card(extra, extraId || SECOND_OPINION.join(' / '), w.discSecondOpinion + (w.discRegion[extraId] || ''), extra ? (extra.built ? w.added : w.notFound) : w.optional, extra ? extra.path : w.secondOpinionMissing);
   const anyKnown = !!(game || extra);
   const back = state.current ? '<button class="ring-button" data-go="ready">' + w.back + '</button>' : '';
   return '<div class="stack' + (anyKnown ? ' compact' : '') + '">' +
@@ -641,6 +663,41 @@ function renderControls() {
     (wiiPlays ? '' : '<button class="ring-button small" data-cmd="resetControls">' + w.ctlReset + '</button>') + '</div></div>';
 }
 
+// The Online screen: a room of the game's own lobby, created or joined from here.
+function renderOnline() {
+  const w = t(), o = state.online;
+  const field = (id, label, extra) => '<label class="field"><span>' + label + '</span><input type="text" data-online="' + id + '" value="' + esc(o[id]) + '" spellcheck="false" autocomplete="off" ' + extra + '></label>';
+  const busy = !state.current || (state.update && state.update.status === 'downloading') ? ' aria-disabled="true"' : '';
+  const button = (mode, label) => '<button class="ring-button" data-online-start="' + mode + '"' + busy + '>' + label + '</button>';
+  return '<div class="stack tight">' +
+    '<div class="head-row"><h1 class="caps">' + w.onlineCaps + '</h1><button class="ring-button" data-go="back">' + w.back + '</button></div>' +
+    '<div class="plate small"><div class="inner online">' + field('name', w.onlineName, 'maxlength="23"') +
+    '<div class="online-ways"><div class="column"><div class="group">' + w.onlineCreate + '</div>' +
+    field('port', w.onlinePort, 'maxlength="5" inputmode="numeric"') + '<span class="mode-hint">' + w.onlineCreateHint + '</span>' + button('create', w.onlineCreateButton) + '</div>' +
+    '<div class="column"><div class="group">' + w.onlineJoin + '</div>' +
+    field('address', w.onlineAddress, 'maxlength="21" placeholder="192.168.0.10:27500"') + '<span class="mode-hint">' + w.onlineJoinHint + '</span>' + button('join', w.onlineJoinButton) + '</div></div></div></div>' +
+    '<div class="info">' + w.onlineNotes.map((note) => '<div>: ' + note + '</div>').join('') + '</div></div>';
+}
+
+const isPort = (text) => /^\d{1,5}$/.test(text) && Number(text) >= 1 && Number(text) <= 65535;
+// "address" or "address:port", as the game reads it: IPv4 only.
+function isPlace(text) {
+  const [address, port, ...more] = text.split(':');
+  const parts = address.split('.');
+  return !more.length && parts.length === 4 && parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255) && (port === undefined || isPort(port));
+}
+
+function startOnline(mode) {
+  const o = state.online;
+  for (const key of ['name', 'address', 'port']) o[key] = o[key].trim();
+  if (mode === 'create' && !isPort(o.port)) { toast(t().onlineBadPort); return; }
+  if (mode === 'join' && !isPlace(o.address)) { toast(t().onlineBadAddress); return; }
+  state.failed = false;
+  state.error = '';
+  state.onlineRequest = { cmd: 'online', mode, name: o.name, address: o.address, port: isPort(o.port) ? o.port : '27500' };
+  send(state.onlineRequest);
+}
+
 function render() {
   const w = t();
   document.documentElement.lang = state.lang;
@@ -651,7 +708,7 @@ function render() {
   document.getElementById('close').setAttribute('aria-label', w.close);
   renderSide();
   const now = screen();
-  const html = { disc: renderDisc, preparing: renderPreparing, ready: renderReady, options: renderOptions, controls: renderControls, mods: renderMods }[now]();
+  const html = { disc: renderDisc, preparing: renderPreparing, ready: renderReady, options: renderOptions, controls: renderControls, mods: renderMods, online: renderOnline }[now]();
   document.getElementById('screen').innerHTML = html;
 }
 
@@ -741,7 +798,7 @@ document.addEventListener('click', (event) => {
     if (d.go === 'back') go(state.previous || 'ready');
     else {
       const now = screen();
-      if (now !== 'options' && now !== 'controls' && now !== 'mods') state.previous = now;
+      if (now !== 'options' && now !== 'controls' && now !== 'mods' && now !== 'online') state.previous = now;
       go(d.go);
     }
   } else if (d.goDisc) {
@@ -765,8 +822,17 @@ document.addEventListener('click', (event) => {
     toggleMod(Number(d.modToggle));
   } else if (d.update) {
     startUpdate();
+  } else if (d.onlineStart) {
+    startOnline(d.onlineStart);
   } else if (d.cmd) {
     const cmd = d.cmd;
+    if (cmd === 'play' && state.failed && state.onlineRequest) {
+      state.failed = false;
+      state.error = '';
+      send(state.onlineRequest);
+      return;
+    }
+    if (cmd !== 'cancel' && cmd !== 'openLog') state.onlineRequest = null;
     if (cmd === 'play' || cmd === 'rebuild' || cmd === 'prepare') { state.failed = false; state.error = ''; }
     if (cmd === 'resetOptions') { state.options = Object.assign({}, ORIGINAL, { gameLanguage: state.options.gameLanguage }); render(); }
     if (cmd === 'pairWii') { state.wii.state = 'searching'; render(); }
@@ -776,6 +842,16 @@ document.addEventListener('click', (event) => {
   } else if (target.id === 'close') {
     send({ cmd: 'exit' });
   }
+});
+
+// The Online screen's fields. Not drawn again while typing, or the cursor would be lost.
+document.addEventListener('input', (event) => {
+  const field = event.target.dataset && event.target.dataset.online;
+  if (field) state.online[field] = event.target.value;
+});
+document.addEventListener('keydown', (event) => {
+  const field = event.target.dataset && event.target.dataset.online;
+  if (event.key === 'Enter' && (field === 'port' || field === 'address')) document.querySelector('[data-online-start="' + (field === 'port' ? 'create' : 'join') + '"]').click();
 });
 
 // While a key waits for its new value, every key press goes to it: Esc cancels, F10 stays the game's
@@ -846,12 +922,13 @@ function onState(message) {
   state.languageChosen = true;
   state.version = message.version || '';
   state.recompLauncher = !!message.recompLauncher;
-  const wasPreparing = state.status === 'preparing', hadSecondOpinion = !!state.discs[SECOND_OPINION];
+  const wasPreparing = state.status === 'preparing', hadSecondOpinion = secondOpinionId();
   state.status = message.status;
   state.discs = message.discs || state.discs;
   state.current = message.current || null;
   if (message.options) state.options = Object.assign({}, ORIGINAL, message.options);
   if (message.controls) state.controls = message.controls;
+  if (message.online) state.online = Object.assign({}, message.online);
   if (message.wii) {
     state.wii.bluetooth = message.wii.bluetooth;
     state.wii.paired = message.wii.paired;
@@ -860,7 +937,7 @@ function onState(message) {
   if (state.status === 'preparing' && !wasPreparing) { state.stage = 0; state.fraction = 0; }
   if (!state.listening) render();
   // Second Opinion's disc has just been extracted: what it brings, or what is still missing.
-  if (wasPreparing && !hadSecondOpinion && state.discs[SECOND_OPINION]) toast(state.current ? t().secondOpinionAdded : t().secondOpinionFirst);
+  if (wasPreparing && secondOpinionId() && secondOpinionId() !== hadSecondOpinion) toast(state.current ? t().secondOpinionAdded : t().secondOpinionFirst);
 }
 
 function onMessage(message) {
@@ -956,7 +1033,7 @@ if (window.chrome && window.chrome.webview) {
   // index.html#update pretends a newer version is out.
   const pretend = {
     status: 'notPrepared', version: 'v0.1.0', uiLanguage: navigator.language.startsWith('es') ? 'es' : 'en',
-    discs: { RK2P01: null, RKDP01: null }, current: null, options: Object.assign({}, ORIGINAL),
+    discs: { RK2P01: null, RKDP01: null, RKDEEB: null }, current: null, options: Object.assign({}, ORIGINAL),
     controls: {
       keys: { a: 44, b: 225, x: 30, y: 31, start: 19, z: 224, l: 20, r: 8, up: 82, down: 81, left: 80, right: 79,
         stickUp: 26, stickDown: 22, stickLeft: 4, stickRight: 7 },
@@ -992,13 +1069,14 @@ if (window.chrome && window.chrome.webview) {
     switch (message.cmd) {
       case 'hello': sendState(); break;
       case 'chooseDisc': {
-        const [id, file] = !pretend.discs[NEW_BLOOD] ? [NEW_BLOOD, 'New Blood (Europe)'] : [SECOND_OPINION, 'Second Opinion (Europe)'];
+        const [id, file] = !pretend.discs[NEW_BLOOD] ? [NEW_BLOOD, 'New Blood (Europe)'] : [SECOND_OPINION[0], 'Second Opinion (Europe)'];
         pretend.discs[id] = { path: 'C:\\Games\\Trauma Center - ' + file + '.rvz', built: false };
         pretend.current = NEW_BLOOD;
         prepare(false);
         break;
       }
       case 'play': if (pretend.discs[pretend.current] && pretend.discs[pretend.current].built) reply({ type: 'toast', key: 'opening' }); else prepare(true); break;
+      case 'online': pretend.online = { name: message.name, address: message.address, port: message.port }; send({ cmd: 'play' }); break;
       case 'rebuild': case 'prepare': prepare(false); break;
       case 'cancel':
         clearInterval(timer); pretend.status = pretend.current && pretend.discs[pretend.current].built ? 'ready' : 'notPrepared';

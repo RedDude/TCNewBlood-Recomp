@@ -26,9 +26,11 @@ python tools/play_with_bot.py --game <carpeta del juego> --seeds 1 2 3 --operati
   cuántas puntadas y de qué ancho, con la misma cuenta que hace el juego para la nota (0x801AA39C).
 - `log.txt` dice qué herida apareció, cuál se fue y qué hizo el bot en cada momento.
 - Visto en el juego: cortes, rasguños, sangre, quemar tumores pequeños, sacar un tumor, la membrana, los
-  fragmentos de hueso y la incisión. Falta ver en el juego: enderezar el
-  hueso y volver a armarlo, los remedios de cada
-  operación, cerrar los cortes anchos y el final (sutura, gel y venda).
+  fragmentos de hueso, la incisión, el antiinflamatorio, el desfibrilador y el final (sutura, gel y venda).
+  Falta ver en el juego: enderezar el hueso y volver a armarlo, los remedios de las demás operaciones y
+  cerrar los cortes anchos.
+- La línea para cortar un tumor no mide lo mismo en todas las operaciones: el bot prueba una vuelta pequeña
+  y una grande, por turnos.
 - **No prueba rollback, porque no existe todavía.** Cuando exista, los cuadros repetidos deben usar los
   controles guardados y no preguntarle otra vez al bot, cuyo estado no está en la memoria del juego.
 
@@ -56,8 +58,10 @@ python tools/play_with_bot.py --game <folder of the game> --seeds 1 2 3 --operat
   decides how many stitches and how wide, by the same count the game marks them with (0x801AA39C).
 - `log.txt` says which wound came out, which is gone and what the bot did at each moment.
 - Seen in the game: lacerations, scratches, blood, burning small tumors, removing a tumor, the membrane,
-  the bone fragments and the incision. Not seen in the game yet: turning the bent bone and
-  putting it back together, each
-  operation's medicines, closing wide wounds and the end (sutures, gel and bandage).
+  the bone fragments, the incision, the anti-inflammatory, the defibrillator and the end (sutures, gel and
+  bandage). Not seen in the game yet: turning the bent bone and putting it back together, the medicines of
+  the other operations and closing wide wounds.
+- The line to cut a tumor along is not the same size in every operation: the bot tries a small turn and a
+  wide one, by turns.
 - **It does not test rollback, which does not exist yet.** Once it does, repeated frames must use the
   saved controls and not ask the bot again, since its state is not in the game's memory.
