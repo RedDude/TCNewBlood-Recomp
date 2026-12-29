@@ -32,7 +32,9 @@ En este modo no funcionan los Wii Remote reales ni el avance rápido.
 - Los dos juegos se cierran y se vuelven a abrir en línea, con una carpeta de datos aparte (`UserData-Online`
   en la versión portátil). Las partidas y los ajustes de cada uno no se tocan, y lo jugado en línea no se guarda.
 - El idioma, el modo de control y la forma de la imagen son los del jugador 1. Los mods de los dos se apagan.
-- Los dos necesitan el mismo `TraumaCenterNB.exe`: si no, el lobby lo dice y no deja empezar.
+- Los dos necesitan el mismo paquete y el mismo disco de New Blood: si no, el lobby lo dice y no deja empezar.
+  Cada PC compila su propio ejecutable, así que se compara lo que `built-from.txt` dice de él (el disco y el commit
+  del paquete) y el tipo de procesador. Uno compilado a mano se compara entero (`online-same-package.patch`).
 - La pausa es de los dos: un clic del otro jugador en ese menú también cuenta.
 - F10 > Online > **Go back to my own game** vuelve al juego propio.
 - En **Start at** se elige si empezar en esa operación o en los menús del juego, como desde el launcher.
@@ -125,7 +127,9 @@ Real Wii Remotes and fast-forward do not work in this mode.
 - Both games close and open again online, with a data folder of their own (`UserData-Online` in the portable
   version). Each player's saves and settings are not touched, and what is played online is not kept.
 - The language, the control mode and the picture's shape are player 1's. Both players' mods are off.
-- Both need the same `TraumaCenterNB.exe`: otherwise the lobby says so and does not let them start.
+- Both need the same package and the same New Blood disc: otherwise the lobby says so and does not let them start.
+  Each PC compiles its own executable, so what is compared is what `built-from.txt` says of it (the disc and the
+  package's commit) and the kind of processor. One built by hand is compared whole (`online-same-package.patch`).
 - The pause is shared: a click from the other player in that menu counts too.
 - F10 > Online > **Go back to my own game** goes back to one's own game.
 - **Start at** says whether to begin in that operation or in the game's own menus, as from the launcher.

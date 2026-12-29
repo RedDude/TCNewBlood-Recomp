@@ -1,0 +1,127 @@
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+index 84ad971..fcd55ad 100644
+--- a/runtime/src/hle/bluetooth/lobby.cpp
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -42,6 +42,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
++#include <fstream>
+ #include <mutex>
+ #include <string>
+ #include <string_view>
+@@ -67,7 +68,7 @@ void CloseSocket(Socket s) { close(s); }
+ 
+ constexpr uint32_t kMagic = 0x424C424Eu; // "NBLB"
+ constexpr uint32_t kSaveMagic = 0x534C424Eu; // "NBLS"
+-constexpr uint32_t kVersion = 3;
++constexpr uint32_t kVersion = 4;
+ constexpr int kDefaultPort = 27500;
+ constexpr auto kSendEvery = std::chrono::milliseconds(50);
+ constexpr auto kSilent = std::chrono::seconds(4);        // then the other is not there
+@@ -90,7 +91,7 @@ struct Choices {
+ };
+ struct Packet {
+     uint32_t magic, version;
+-    uint64_t build;    // fingerprint of the game's executable
++    uint64_t build;    // fingerprint of the game's build, see Build()
+     uint32_t revision; // of the choices: "ready" is for the ones the sender has seen
+     uint32_t stamp;    // the sender's clock, ms
+     uint32_t echo;     // the last stamp the sender got, 0 if none
+@@ -161,22 +162,74 @@ std::filesystem::path ExecutablePath() {
+ #endif
+ }
+ 
+-// Two different builds do not stay the same for long, so they are told apart here. 0: unknown.
++uint64_t Mix(uint64_t hash, uint64_t word) {
++    hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;
++    return hash ^ (hash >> 32);
++}
++constexpr uint64_t kHashSeed = 0x9E3779B97F4A7C15ull;
++
++// What the package's play script writes next to the game: "<SHA-256 of main.dol> <the package's commit>".
++// Each PC compiles its own executable, with its folders and the date inside, so the files differ although
++// they play the same. Empty for a build made by hand ("dev", "<commit>-local", or an executable put
++// there after that file), which that line does not describe.
++std::string PackageBuild() {
++    std::error_code ec, ec2;
++    const std::filesystem::path executable = ExecutablePath(), built = executable.parent_path() / "built-from.txt";
++    const auto writtenAt = std::filesystem::last_write_time(built, ec);
++    const auto compiledAt = std::filesystem::last_write_time(executable, ec2);
++    // Two seconds: how coarsely a zip or a USB drive keeps the times.
++    if (ec || ec2 || compiledAt > writtenAt + std::chrono::seconds(2)) {
++        return {};
++    }
++    std::ifstream file(built);
++    std::string disc, commit, more;
++    if (!(file >> disc >> commit) || file >> more) {
++        return {};
++    }
++    for (std::string* part : {&disc, &commit}) {
++        for (char& c : *part) {
++            c = c >= 'A' && c <= 'F' ? static_cast<char>(c - 'A' + 'a') : c;
++        }
++        if (part->size() != (part == &disc ? 64u : 40u) ||
++            part->find_first_not_of("0123456789abcdef") != std::string::npos) {
++            return {};
++        }
++    }
++    // The processor it was compiled for too: the results of some operations may differ.
++#if defined(__aarch64__)
++    const char* const processor = " arm64";
++#elif defined(__FMA__)
++    const char* const processor = " x64-v3";
++#else
++    const char* const processor = " x64";
++#endif
++    return disc + " " + commit + processor;
++}
++
++// Two different builds do not stay the same for long, so they are told apart here: by the package and the
++// disc they were made from, or by the whole executable when it was made by hand. 0: unknown.
+ uint64_t Build() {
+     static const uint64_t s_build = [] {
++        uint64_t hash = kHashSeed;
++        if (const std::string package = PackageBuild(); !package.empty()) {
++            for (const char c : package) {
++                hash = Mix(hash, static_cast<uint8_t>(c));
++            }
++            std::fprintf(stderr, "[lobby] Build: %s\n", package.c_str());
++            return hash;
++        }
+         std::ifstream file(ExecutablePath(), std::ios::binary);
+         std::vector<char> block(1u << 20);
+-        uint64_t hash = 0x9E3779B97F4A7C15ull;
+         while (file) {
+             std::fill(block.begin(), block.end(), '\0');
+             file.read(block.data(), static_cast<std::streamsize>(block.size()));
+             for (size_t i = 0; i < static_cast<size_t>(file.gcount()); i += 8) {
+                 uint64_t word;
+                 std::memcpy(&word, block.data() + i, 8);
+-                hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;
+-                hash ^= hash >> 32;
++                hash = Mix(hash, word);
+             }
+         }
++        std::fprintf(stderr, "[lobby] Build: made by hand, compared by its executable\n");
+         return file.eof() ? hash : 0;
+     }();
+     return s_build;
+@@ -885,7 +938,7 @@ void DrawRoom(Shared& shared) {
+     ImGui::Separator();
+     if (shared.otherHere && !shared.otherSameBuild) {
+         ImGui::TextWrapped("The two games are not the same version, so they cannot play together. Both need the same "
+-                           "TraumaCenterNB.exe.");
++                           "package and disc.");
+     } else if (!shared.message.empty()) {
+         ImGui::TextWrapped("%s", shared.message.c_str());
+     }
+@@ -1101,7 +1154,7 @@ void RoomBeforeTheGame() {
+             view.detail = now.message;
+         } else if (now.otherHere && !now.otherSameBuild) {
+             view.note = say("The two games are not the same version.", "Los dos juegos no son la misma versión.");
+-            view.detail = say("Both need the same TraumaCenterNB.exe.", "Los dos necesitan el mismo TraumaCenterNB.exe.");
++            view.detail = say("Both need the same package and disc.", "Los dos necesitan el mismo paquete y disco.");
+         } else if (!now.otherHere) {
+             view.note = say("Waiting for the other player", "Esperando al otro jugador") +
+                         std::string(static_cast<size_t>(ImGui::GetTime() * 2.0) % 4, '.');

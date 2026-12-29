@@ -97,3 +97,4 @@ aurora-main aurora-wide-picture-band-pieces
 . online-room-before-the-game
 . trauma-center-game-name
 . online-second-opinion
+. online-same-package

@@ -158,7 +158,7 @@ try {
     if ($Version -notmatch '^\d+(\.\d+)+$') { throw "Not a version: $Version" }
     $processor = Get-Processor
     # The release's package for this computer, named as the package workflows name it.
-    $asset = "TraumaCenterSO-v$Version-Windows-$processor.zip"
+    $asset = "TraumaCenterNB-v$Version-Windows-$processor.zip"
     $url = "https://github.com/$repository/releases/download/v$Version/$asset"
 
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }

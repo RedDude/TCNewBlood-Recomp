@@ -1,21 +1,23 @@
 name: Release
 
-# Makes a release, as a draft to look over before publishing, from the packages that the package
-# workflows kept as artifacts (Windows x64, Windows ARM64, Linux x64 and ARM64, macOS). Its notes are
-# docs/releases/<tag>.md. The packages are named as RecompLauncher picks a release's files:
-# TraumaCenterSO-v<version>-<system>-<processor>.
+# Makes a pre-release of New Blood, as a draft to look over before publishing, from the packages that the
+# Windows workflows kept as artifacts: x64, and ARM64 if its run is given too. The Linux and macOS packages
+# do not build New Blood yet. Its notes are docs/releases/new-blood/<tag>.md (the ones in docs/releases are
+# the Second Opinion port's). The packages are named as RecompLauncher picks a release's files:
+# TraumaCenterNB-v<version>-<system>-<processor>.
 #
-# Crea un release (como borrador, para revisarlo antes de publicarlo) con los paquetes que guardaron
-# los workflows de paquetes. Sus notas son docs/releases/<tag>.md.
+# Crea un pre-release de New Blood (como borrador, para revisarlo antes de publicarlo) con los paquetes que
+# guardaron los workflows de Windows: x64 y, si se da su número, ARM64. Sus notas son
+# docs/releases/new-blood/<tag>.md.
 #
-# Actions tab > Release > Run workflow, with the tag (e.g. v0.1.0) and the numbers of the package
-# runs separated by spaces.
+# Actions tab > Release > Run workflow, on the packages' branch, with the tag (e.g. v0.1.0) and the numbers
+# of the package runs separated by spaces (the number in each run's address).
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag, e.g. v0.1.0 (its notes are docs/releases/<tag>.md)
+        description: Version tag, e.g. v0.1.0 (its notes are docs/releases/new-blood/<tag>.md)
         required: true
       run_ids:
         description: Numbers of the package runs, separated by spaces
@@ -55,8 +57,21 @@ jobs:
         run: |
           version="${TAG#v}"
           test "$(tr -d '[:space:]' < VERSION)" = "$version" || { echo "VERSION is not $version"; exit 1; }
-          for name in Windows-x64.zip Windows-arm64.zip Linux-x64.tar.xz Linux-arm64.tar.xz macOS-arm64.zip; do
-            test -s "package/TraumaCenterSO-v$version-$name" || { echo "Missing TraumaCenterSO-v$version-$name"; exit 1; }
+          test -s "package/TraumaCenterNB-v$version-Windows-x64.zip" || { echo "Missing the Windows x64 package"; exit 1; }
+          for file in package/*; do
+            case "$file" in
+              "package/TraumaCenterNB-v$version-Windows-x64.zip"|"package/TraumaCenterNB-v$version-Windows-arm64.zip") ;;
+              *) echo "Not a package of this version: $file"; exit 1 ;;
+            esac
+          done
+
+      # Playing online compares the commit, so every package must come from the one the tag will name.
+      # / El juego en línea compara el commit: todos los paquetes salen del que nombra el tag.
+      - name: Check they were made from this commit
+        run: |
+          for run in $RUN_IDS; do
+            made=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .head_sha)
+            test "$made" = "$GITHUB_SHA" || { echo "Run $run is of $made, not of $GITHUB_SHA"; exit 1; }
           done
 
       # A release that is already there (a fix made right after publishing it) gets the new packages
@@ -64,12 +79,12 @@ jobs:
       # existe, sus paquetes se cambian por los nuevos, con los mismos nombres.
       - name: Make the release, or replace the packages of the one already there
         run: |
-          notes="docs/releases/$TAG.md"
+          notes="docs/releases/new-blood/$TAG.md"
           test -f "$notes" || { echo "No notes at $notes"; exit 1; }
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" package/TraumaCenterSO-* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" package/TraumaCenterNB-* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
           else
-            gh release create "$TAG" package/TraumaCenterSO-* --repo "$GITHUB_REPOSITORY" --draft \
-              --target "$GITHUB_SHA" --title "Trauma Center: Second Opinion $TAG" --notes-file "$notes"
+            gh release create "$TAG" package/TraumaCenterNB-* --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+              --target "$GITHUB_SHA" --title "Trauma Center: New Blood $TAG" --notes-file "$notes"
           fi

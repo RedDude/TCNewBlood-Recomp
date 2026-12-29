@@ -99,11 +99,8 @@ The Linux and macOS packages do not build New Blood yet.
 
 Being tested: so far only tried with two copies on one PC.
 
-> **Known problem:** the room only accepts two identical `TraumaCenterNB.exe`, and each PC compiles its own,
-> which comes out different even from the same version. Until that is fixed, two PCs that each prepared the game
-> are told that they need the same one, and it does not start.
-
-1. Both need the same version of this port, with the game already prepared from the same New Blood disc.
+1. Both need the same package (the same release, or the same run of the workflow), with the game already
+   prepared from the same New Blood disc. Each PC compiles its own; an x64 PC and an ARM one cannot play together.
 2. One opens *Online* in the launcher, writes a name and presses **Create**. A room opens with an address
    (such as `192.168.0.10:27500`); click it to copy it, and send it to the other player.
 3. The other opens *Online*, writes that address and presses **Join**. When both are in the room, the game
@@ -275,11 +272,8 @@ Los paquetes de Linux y macOS todavía no compilan New Blood.
 
 En pruebas: por ahora solo se probó con dos copias en una misma PC.
 
-> **Problema conocido:** la sala solo acepta dos `TraumaCenterNB.exe` idénticos, y cada PC compila el suyo, que
-> sale distinto aunque la versión sea la misma. Hasta que se arregle, a dos PC que prepararon el juego cada una
-> por su lado les dice que necesitan el mismo, y no empieza.
-
-1. Los dos necesitan la misma versión de este port, con el juego ya preparado desde el mismo disco de New Blood.
+1. Los dos necesitan el mismo paquete (el mismo release, o la misma corrida del workflow), con el juego ya
+   preparado desde el mismo disco de New Blood. Cada PC compila el suyo; una PC x64 y una ARM no pueden jugar juntas.
 2. Uno abre *En línea* en el launcher, escribe su nombre y presiona **Crear**. Se abre una sala con una
    dirección (como `192.168.0.10:27500`); un clic la copia, para mandársela al otro jugador.
 3. El otro abre *En línea*, escribe esa dirección y presiona **Entrar**. Cuando están los dos en la sala, el

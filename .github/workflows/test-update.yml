@@ -47,7 +47,7 @@ jobs:
       - name: Install the older version
         shell: pwsh
         run: |
-          $zip = "TraumaCenterSO-v$env:FROM-Windows-$env:PROCESSOR.zip"
+          $zip = "TraumaCenterNB-v$env:FROM-Windows-$env:PROCESSOR.zip"
           Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v$env:FROM/$zip" -OutFile "$env:RUNNER_TEMP\old.zip"
           python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$env:RUNNER_TEMP\old.zip" 'C:\installed'
           $package = (Get-ChildItem 'C:\installed' -Directory | Select-Object -First 1).FullName
@@ -96,7 +96,7 @@ jobs:
       - name: Compare with a fresh package
         shell: pwsh
         run: |
-          $zip = "TraumaCenterSO-v$env:TO-Windows-$env:PROCESSOR.zip"
+          $zip = "TraumaCenterNB-v$env:TO-Windows-$env:PROCESSOR.zip"
           Invoke-WebRequest "https://github.com/${{ github.repository }}/releases/download/v$env:TO/$zip" -OutFile "$env:RUNNER_TEMP\new.zip"
           python -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$env:RUNNER_TEMP\new.zip" 'C:\fresh'
           $fresh = (Get-ChildItem 'C:\fresh' -Directory | Select-Object -First 1).FullName

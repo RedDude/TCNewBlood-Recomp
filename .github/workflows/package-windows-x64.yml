@@ -357,7 +357,7 @@ jobs:
       # Named as RecompLauncher looks for it: the version, the system and the processor.
       - name: Zip the package
         run: |
-          $zip = 'C:\TraumaCenterSO-v' + (Get-Content VERSION).Trim() + '-Windows-x64.zip'
+          $zip = 'C:\TraumaCenterNB-v' + (Get-Content VERSION).Trim() + '-Windows-x64.zip'
           "ZIP=$zip" | Add-Content $env:GITHUB_ENV
           tar -a -c -f $zip -C (Split-Path $env:PACKAGE) (Split-Path $env:PACKAGE -Leaf)
           if ($LASTEXITCODE -ne 0) { throw 'The zip could not be written.' }
