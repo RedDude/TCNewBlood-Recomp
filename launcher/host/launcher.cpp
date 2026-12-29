@@ -336,6 +336,8 @@ const std::vector<Option>& Options() {
         {"skipLauncher", "launcher", "skip_launcher", {{"false", "false"}, {"true", "true"}}},
         {"skipStory", "mods", "new_blood_skip_story_first_time", {{"false", "false"}, {"true", "true"}}},
         {"holdText", "mods", "new_blood_hold_to_skip_text", {{"false", "false"}, {"true", "true"}}},
+        {"toggleText", "mods", "new_blood_toggle_text", {{"false", "false"}, {"true", "true"}}},
+        {"straightOperation", "mods", "new_blood_straight_to_operation", {{"false", "false"}, {"true", "true"}}},
         {"readOn", "mods", "new_blood_read_on", {{"false", "false"}, {"true", "true"}}},
         {"readOnVoice", "mods", "new_blood_read_on_voice", {{"false", "false"}, {"true", "true"}}},
         {"resolution", "video", "resolution_multiplier", {{"1", "1.0"}, {"2", "2.0"}, {"3", "3.0"}, {"4", "4.0"}, {"0", "0.0"}}},

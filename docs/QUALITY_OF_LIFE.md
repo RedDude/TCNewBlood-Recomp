@@ -132,6 +132,40 @@ trauma_center_toggle_fast_text = true        # la forma "Tocar" / the "Toggle" w
 trauma_center_hold_click_to_read_on = true   # para encenderlo / to turn it on
 ```
 
+### Trauma Center: New Blood
+
+**Español.** En F10 > Mods y en la pantalla Mods del launcher, apagados al principio:
+
+- "Skip text" ("Saltar texto") también tiene las dos formas, "Mantener" y "Tocar". Con "Tocar", cada toque
+  de − prende o apaga el texto rápido y se queda así, también al empezar la operación.
+- "Straight to the operation" ("Directo a la operación"): al terminar la explicación la operación empieza de
+  inmediato, sin la pantalla del cirujano, con el que se eligió la última vez y con el texto rápido prendido
+  hasta tocar −. La primera vez el juego sí pregunta, y la elección se recuerda al cerrar el juego. Para
+  cambiar de cirujano se apaga el mod un momento. En los episodios donde la historia elige al cirujano, lo
+  sigue eligiendo. No cuenta en línea, donde los mods quedan como acordaron los dos.
+
+**English.** In F10 > Mods and on the launcher's Mods screen, off at first:
+
+- "Skip text" has the two ways too, "Hold" and "Toggle". With "Toggle", each press of − turns the fast text
+  on or off and it stays so, also when the operation starts.
+- "Straight to the operation": when the briefing ends the operation starts at once, without the surgeon's
+  screen, with the one chosen the last time and with the fast text on until − is pressed. The first time the
+  game still asks, and the choice is remembered after closing the game. To change surgeon, turn the mod off
+  for a moment. Where the story chooses the surgeon, it still does. It does not count online, where the mods
+  stay as both agreed.
+
+| Parche / Patch | Qué cambia / What it changes |
+|---|---|
+| `new-blood-straight-to-operation.patch` | `new_blood_comfort.cpp`. Las partes de un episodio las corre 0x800FE20C: con 3 en +0x1C de su área de trabajo empieza la parte de +0x18. Antes de eso, en MsgCalc (0x8017962C), si toca elegir cirujano (parte 6) y la siguiente es la operación (parte 2), se pasa a ella y se escribe el cirujano en 0x8060325C (0 Markus, 1 Valerie). El texto rápido es el bit 1 de 0x80603688. / `new_blood_comfort.cpp`. An episode's parts are run by 0x800FE20C: with 3 at +0x1C of its work area it starts the part at +0x18. Before that, in MsgCalc (0x8017962C), if the part is choosing the surgeon (6) and the next one is the operation (2), it goes on to that one and writes the surgeon at 0x8060325C (0 Markus, 1 Valerie). The fast text is bit 1 of 0x80603688. |
+
+```toml
+[mods]
+new_blood_hold_to_skip_text = true         # para encenderlo / to turn it on
+new_blood_toggle_text = true               # la forma "Tocar" / the "Toggle" way
+new_blood_straight_to_operation = true     # para encenderlo / to turn it on
+new_blood_last_surgeon = 1.0               # lo escribe el mod / written by the mod
+```
+
 ## Reintentar / Retrying
 
 **Español.** El juego ya tiene "RETRY" en su menú de pausa (botón + o P), junto con "Episode

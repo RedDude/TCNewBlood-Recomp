@@ -315,7 +315,7 @@
     {
       "id": "hold_to_skip_text",
       "label": "Skip text",
-      "help": "The game's own fast text lasts while the Wii Remote's - key or button is held, and stops when you let go.",
+      "help": "The game's own fast text, with the Wii Remote's - key or button, held or toggled as the next option says.",
       "group": "Story",
       "choices": [
         {
@@ -333,6 +333,52 @@
       ],
       "defaults": {
         "mods/new_blood_hold_to_skip_text": "false"
+      }
+    },
+    {
+      "id": "toggle_text",
+      "label": "Skip text: hold or toggle",
+      "help": "Hold: it lasts while the - key or button is held. Toggle: each press turns it on or off and it stays so. Only with Skip text on.",
+      "group": "Story",
+      "choices": [
+        {
+          "label": "Hold",
+          "set": {
+            "mods/new_blood_toggle_text": "false"
+          }
+        },
+        {
+          "label": "Toggle",
+          "set": {
+            "mods/new_blood_toggle_text": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/new_blood_toggle_text": "false"
+      }
+    },
+    {
+      "id": "straight_to_operation",
+      "label": "Straight to the operation",
+      "help": "After the briefing the operation starts at once, with the surgeon chosen the last time and its text skipped until - is pressed. The first time the game still asks for the surgeon.",
+      "group": "Story",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mods/new_blood_straight_to_operation": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mods/new_blood_straight_to_operation": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/new_blood_straight_to_operation": "false"
       }
     },
     {

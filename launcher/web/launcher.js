@@ -217,7 +217,7 @@ const GAME_LANGUAGES = [
 // What every option is when the game is as the original (host/launcher.cpp kOptions has the same).
 const ORIGINAL = {
   controlMode: 'mouse', pause: false, fastForward: false,
-  skipScreens: false, skipOpening: false, skipLauncher: false, skipStory: false, holdText: false, readOn: false, readOnVoice: false,
+  skipScreens: false, skipOpening: false, skipLauncher: false, skipStory: false, holdText: false, toggleText: false, straightOperation: false, readOn: false, readOnVoice: false,
   resolution: '1', display: 'window', showFps: false,
   gameLanguage: 'english', wiiAutoPair: true, sensorBar: 'below', irSensitivity: '3',
   // Not a change to the game: the launcher asking GitHub for a newer version, on unless turned off.
@@ -301,11 +301,22 @@ const MODS = [
       es: 'Con un episodio ya jugado, el juego pregunta si saltar su historia e ir directo a la explicación de la operación; con uno nuevo solo pregunta si empezar. Con este mod esa pregunta también sigue al empezar un episodio nuevo, y con un sí su historia se salta como al repetirlo. Donde el original nunca pregunta, sigue sin preguntar.' } },
   { key: 'holdText', group: 'story',
     en: 'Skip text', es: 'Saltar texto',
-    // {key} is the key or button that does it the way you play (fastTextKey below).
-    // {key} es la tecla o el botón que lo hace según cómo juegas.
-    summary: { en: 'Hold {key}: the text flies by.', es: 'Mantén {key}: el texto pasa volando.' },
-    hint: { en: 'The game\u2019s own fast text lasts while {key} is held and stops when you let go; in the original each press turns it on or off. The key or button is changed in Controls, on the row that says \u201cSkip text\u201d (the Wii Remote\u2019s \u2212 button).',
-      es: 'El texto rápido del propio juego dura mientras mantienes {key} y se detiene al soltarlo; en el original, cada toque lo prende o lo apaga. La tecla o el botón se cambian en Controles, en la fila que dice \u201cSaltar texto\u201d (el botón \u2212 del Wii Remote).' } },
+    // {key} is the key or button that does it the way you play (fastTextKey below); the summary follows
+    // the way chosen. / {key} es la tecla o el botón que lo hace según cómo juegas; la línea de abajo
+    // sigue a la forma elegida.
+    summary: () => isOn('toggleText')
+      ? { en: 'Press {key}: fast text on or off.', es: 'Toca {key}: prende o apaga.' }
+      : { en: 'Hold {key}: the text flies by.', es: 'Mantén {key}: el texto pasa volando.' },
+    // The two ways it works, chosen beside it while it is on (Config.toml new_blood_toggle_text).
+    // Las dos formas en que funciona, que se eligen al lado mientras está prendido.
+    ways: { key: 'toggleText', list: [[false, { en: 'Hold', es: 'Mantener' }], [true, { en: 'Toggle', es: 'Tocar' }]] },
+    hint: { en: 'The game\u2019s own fast text, in one of two ways. Hold: it lasts while {key} is held and stops when you let go. Toggle: each press of {key} turns it on or off and it stays that way; in the original, a click turned it off again. It never answers the game\u2019s questions. The key or button is changed in Controls, on the row that says \u201cSkip text\u201d (the Wii Remote\u2019s \u2212 button).',
+      es: 'El texto rápido del propio juego, de una de dos formas. Mantener: dura mientras mantienes {key} y se detiene al soltarlo. Tocar: cada toque de {key} lo prende o lo apaga y se queda así; en el original, un clic lo volvía a apagar. Nunca responde las preguntas del juego. La tecla o el botón se cambian en Controles, en la fila que dice \u201cSaltar texto\u201d (el botón \u2212 del Wii Remote).' } },
+  { key: 'straightOperation', group: 'story',
+    en: 'Straight to the operation', es: 'Directo a la operación',
+    summary: { en: 'After the briefing, with the last surgeon.', es: 'Tras la explicación, con el último cirujano.' },
+    hint: { en: 'When the briefing ends the operation starts at once: the game does not ask for the surgeon and uses the one you chose the last time, also after closing the game. The first time it still asks. The operation starts with its text skipped; {key} brings the normal text back. To choose another surgeon, turn this off for a moment, also in the game with F10.',
+      es: 'Al terminar la explicación la operación empieza de inmediato: el juego no pregunta por el cirujano y usa el que elegiste la última vez, también después de cerrar el juego. La primera vez sí pregunta. La operación empieza saltando su texto; {key} vuelve al texto normal. Para elegir otro cirujano, apágalo un momento, también dentro del juego con F10.' } },
   { key: 'readOn', group: 'story',
     en: 'Hold the click to read on', es: 'Mantener el clic para leer',
     summary: { en: 'Hold the click: it reads on by itself.', es: 'Mantén el clic: avanza solo.' },
@@ -542,7 +553,7 @@ function fastTextKey() {
 
 // A mod's line or description in the page's language, with {key} filled in.
 function modWords(words) {
-  return words[state.lang].split('{key}').join(fastTextKey());
+  return (typeof words === 'function' ? words() : words)[state.lang].split('{key}').join(fastTextKey());
 }
 
 function modCard(m, i) {
@@ -563,6 +574,7 @@ function renderMods() {
   const details = '<div class="mod-details"><div class="mod-title"><span>' + esc(m[state.lang]) + '</span>' +
     '<span class="mod-chip' + (on ? ' on' : '') + '">' + (on ? w.modOn : w.modOff) + '</span></div>' +
     '<svg aria-hidden="true" width="100%" height="16" viewBox="0 0 300 16" preserveAspectRatio="none"><polyline points="0,8 170,8 178,8 184,1 191,15 198,0 205,11 211,8 300,8" fill="none" stroke="#55C43C" stroke-width="1.6"/></svg>' +
+    (m.ways && on ? '<div class="mod-ways">' + choices(m.ways.key, m.ways.list.map(([value, label]) => [value, esc(label[state.lang])])) + '</div>' : '') +
     '<p class="mod-hint">' + esc(modWords(m.hint)) + '</p></div>';
   const count = mods.filter((x) => isOn(x.key)).length;
   return '<div class="stack tight">' +

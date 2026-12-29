@@ -43,8 +43,9 @@ from your disc.
 - **Second Opinion's operations**, alone or in co-op (being tested): with its disc in the launcher too,
   a button on the episode screen shows them. They work online as well. See [the details](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
 - **Comfort options**, all off at first: skip the start-up screens and the opening movie, offer to
-  skip the story the first time too, skip text, hold the click to read on, or go on by itself when
-  the voice ends.
+  skip the story the first time too, skip text (held or toggled), go from the briefing straight to the
+  operation with the last surgeon you chose, hold the click to read on, or go on by itself when the
+  voice ends.
 - **A launcher** to choose the disc, prepare the game and change its options, controls and mods.
 
 ### Controls
@@ -213,7 +214,8 @@ computadora a partir de tu disco.
 - **Las cirugías de Second Opinion**, solo o en cooperativo (en pruebas): con su disco también en el
   launcher, un botón en la pantalla de episodios las muestra. También se juegan en línea. Ver [los detalles](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
 - **Opciones de comodidad**, todas apagadas al principio: saltar las pantallas del inicio y la
-  película de apertura, ofrecer saltar la historia también la primera vez, saltar texto, mantener el
+  película de apertura, ofrecer saltar la historia también la primera vez, saltar texto (mantener o
+  tocar), pasar de la explicación directo a la operación con el último cirujano elegido, mantener el
   clic para leer, o avanzar solo cuando termina la voz.
 - **Un launcher** para elegir el disco, preparar el juego y cambiar sus opciones, controles y mods.
 

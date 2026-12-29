@@ -1,0 +1,272 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+index e49e5fe..2fc704d 100644
+--- a/runtime/src/hle/game_mods/new_blood_comfort.cpp
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -8,6 +8,12 @@
+ //                                            episode not played yet
+ //   new_blood_hold_to_skip_text = true       the fast text lasts while − is held; in the original each
+ //                                            press turns it on or off
++//   new_blood_toggle_text = true             its Toggle way: each press of − turns the fast text on or
++//                                            off and it stays so (A, B and a new part no longer turn it
++//                                            off); only counts with the line above on
++//   new_blood_straight_to_operation = true   after the briefing the operation starts at once, with the
++//                                            surgeon chosen the last time and the fast text on
++//   new_blood_last_surgeon = 1               that surgeon, written by the mod: 1 Markus, 2 Valerie
+ //   new_blood_read_on = true                 in the story and the briefing, with the click held, each
+ //                                            line shows at its normal speed, waits a moment (longer for
+ //                                            a longer line) and goes on to the next; it does not wait
+@@ -24,12 +30,18 @@
+ //   - The text is MsgCalc (0x8017962C), once a frame. Bit 1 of 0x80603688 is the game's fast text and
+ //     bit 0 forbids it (its questions). The windows are 32 of 0x64 bytes from 0x8051D884: +8 is 3
+ //     while one shows, +0x48 its lines, and +0x60 is 1 once every letter is out and it waits for A.
++//     A, B or another − turn the fast text off, and so does the start of a briefing or an operation.
++//   - An episode's parts (new_blood_quick_start.cpp) are run by 0x800FE20C once a frame: with 3 at +0x1C
++//     of its work area it starts the part at +0x18 and goes on to 4. Choosing the surgeon (part 6) comes
++//     right before the operation (part 2) and leaves the choice at 0x8060325C (0 Markus, 1 Valerie); some
++//     episodes have no part 6, for the story chooses. MsgCalc runs in between, so there the part about to
++//     start can still be changed.
+ //   - The voice: 0x80103D1C stops the one that plays, and does nothing when its handle is empty: the
+ //     word at 0x804F4FC8 + 4 * the channel, which is the byte 9 of what 0x80602FDC's word 0x38 names.
+ //
+ // Las comodidades de los mods de Second Opinion para New Blood: pasar las pantallas del principio y la
+-// película, saltar la historia la primera vez, texto rápido con − apretado, y leer
+-// manteniendo el clic o al ritmo de la voz.
++// película, saltar la historia la primera vez, texto rápido con − (apretado o a cada toque), pasar de la
++// explicación directo a la operación con el último cirujano, y leer manteniendo el clic o al ritmo de la voz.
+ 
+ #include "guest_abi/cpu_context.h"
+ #include "guest_abi/dispatch.h"
+@@ -39,6 +51,7 @@
+ #include "memory.h"
+ #include "new_blood_mods.h"
+ #include "runtime_config.h"
++#include "runtime_log.h"
+ #include "trauma_center_disc.h"
+ #include "trauma_center_reading.h"
+ 
+@@ -47,6 +60,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdint>
++#include <cstdio>
+ 
+ namespace NewBloodComfort {
+ namespace {
+@@ -67,8 +81,11 @@ Switch g_skipOpening{"new_blood_skip_opening", "Skip the opening movie",
+                      "Waiting at the title still plays it."};
+ Switch g_askSkipStory{"new_blood_skip_story_first_time", "Offer to skip the story the first time too",
+                       "The game only does it for episodes already played."};
+-Switch g_holdText{"new_blood_hold_to_skip_text", "Hold - to skip text",
+-                  "In the original each press of - turns the fast text on or off."};
++Switch g_skipText{"new_blood_hold_to_skip_text", "Skip text",
++                  "The game's fast text, with the key or button of - in Controls."};
++Switch g_toggleText{"new_blood_toggle_text", "Toggle", ""};
++Switch g_straight{"new_blood_straight_to_operation", "Straight to the operation",
++                  "After the briefing it starts at once: the last surgeon chosen, and the text skipped until -."};
+ Switch g_readOn{"new_blood_read_on", "Hold the click to read on",
+                 "In the story each line waits a moment, by its length, and the next one follows."};
+ Switch g_readOnVoice{"new_blood_read_on_voice", "Go on when the voice ends",
+@@ -83,6 +100,29 @@ void Draw(Switch& option) {
+     ImGui::TextDisabled("%s", option.note);
+ }
+ 
++// The two ways of "Skip text", under it while it is on.
++void DrawTextWays() {
++    if (!g_skipText) {
++        return;
++    }
++    const auto choose = [](bool toggle) {
++        g_toggleText.on.store(toggle, std::memory_order_relaxed);
++        RuntimeConfigFile::SetModEnabled(g_toggleText.key, toggle);
++    };
++    const bool toggle = static_cast<bool>(g_toggleText);
++    ImGui::Indent();
++    if (ImGui::RadioButton("Hold", !toggle)) {
++        choose(false);
++    }
++    ImGui::SameLine();
++    if (ImGui::RadioButton("Toggle", toggle)) {
++        choose(true);
++    }
++    ImGui::TextDisabled(toggle ? "Each press turns it on or off; A and B no longer turn it off."
++                               : "It works while that key or button is held.");
++    ImGui::Unindent();
++}
++
+ void DrawSettings() {
+     NewBloodQuickStart::DrawSettings();
+     ImGui::SeparatorText("Start-up");
+@@ -90,7 +130,9 @@ void DrawSettings() {
+     Draw(g_skipOpening);
+     ImGui::SeparatorText("Story");
+     Draw(g_askSkipStory);
+-    Draw(g_holdText);
++    Draw(g_skipText);
++    DrawTextWays();
++    Draw(g_straight);
+     Draw(g_readOn);
+     Draw(g_readOnVoice);
+ }
+@@ -108,35 +150,118 @@ constexpr uint32_t kButtonsHeld = 0x8051B2B8u;
+ constexpr uint32_t kButtonsPressed = 0x8051B2BCu;
+ constexpr uint32_t kButtonA = 0x0800u;
+ constexpr uint32_t kButtonMinus = 0x1000u;
++constexpr uint32_t kMessages = 0x8051D880u; // how many messages are on screen, and then their windows
+ constexpr uint32_t kFirstWindow = 0x8051D884u;
+ constexpr uint32_t kWindowSize = 0x64u;
+ constexpr uint32_t kWindows = 32;
+ 
+ bool IsPointer(uint32_t at) { return at >= 0x80000000u && at < 0x94000000u; }
+ 
+-// Whether an episode is at its story or its briefing (never the operation, where A is the tools).
+-bool InStory(CpuContext* ctx) {
++// In the work area of the episode being played:
++constexpr uint32_t kStageEpisode = 0x14u; // its episode: +4 the parts, 8 bytes each, +8 how many
++constexpr uint32_t kStagePart = 0x18u;    // the part being played, or about to start
++constexpr uint32_t kStageState = 0x1Cu;
++constexpr uint32_t kStateStartPart = 3;
++constexpr uint32_t kPartOperation = 2;
++constexpr uint32_t kPartSurgeon = 6;
++constexpr uint32_t kNoPart = 0xFFFFFFFFu;
++
++// The work area of the episode being played, or 0.
++uint32_t Stage(CpuContext* ctx) {
+     constexpr uint32_t kFindTask = 0x8016A7ECu;
+     constexpr uint32_t kStageName = 0x803B00DAu; // "stgProc"
+-    constexpr uint32_t kPartOperation = 2;
+     if (Memory::Read32(kStageName) != 0x73746750u) {
+-        return false;
++        return 0;
+     }
+     ctx->gpr[3] = kStageName;
+     InvokeIndirectCpu(kFindTask, ctx);
+     const uint32_t task = ctx->gpr[3];
+-    if (!IsPointer(task)) {
+-        return false;
++    const uint32_t stage = IsPointer(task) ? Memory::Read32(task + 0x38u) : 0;
++    return IsPointer(stage) && IsPointer(Memory::Read32(stage + kStageEpisode)) ? stage : 0;
++}
++
++// What a part of that episode is, or kNoPart past its end.
++uint32_t PartKind(uint32_t stage, uint32_t part) {
++    const uint32_t episode = Memory::Read32(stage + kStageEpisode);
++    const uint32_t parts = Memory::Read32(episode + 4);
++    return part < Memory::Read32(episode + 8) && IsPointer(parts) ? Memory::Read32(parts + part * 8) : kNoPart;
++}
++
++// Whether an episode is at its story or its briefing (never the operation, where A is the tools).
++bool InStory(CpuContext* ctx) {
++    const uint32_t stage = Stage(ctx);
++    return stage != 0 && PartKind(stage, Memory::Read32(stage + kStagePart)) < kPartOperation;
++}
++
++// The surgeon chosen the last time: 1 Markus, 2 Valerie, 0 none yet (game thread only).
++constexpr const char* kLastSurgeonKey = "new_blood_last_surgeon";
++int g_lastSurgeon = std::clamp(static_cast<int>(RuntimeConfigFile::ModNumber(kLastSurgeonKey, 0.0)), 0, 2);
++
++// The fast text turned on by a press of − in the Toggle way, and by "Straight to the operation" for the
++// operation that starts (game thread only).
++bool g_textOn = false;
++bool g_textOnInOperation = false;
++
++// "Straight to the operation", once a frame: when a part is about to start.
++void GoStraight(CpuContext* ctx) {
++    constexpr uint32_t kSurgeonChosen = 0x8060325Cu;
++    static bool s_choosing = false; // the game is asking for the surgeon
++    if (!g_straight) {
++        s_choosing = false;
++        g_textOnInOperation = false;
++        return;
+     }
+-    const uint32_t stage = Memory::Read32(task + 0x38u);
+-    const uint32_t entry = IsPointer(stage) ? Memory::Read32(stage + 0x14u) : 0;
+-    if (!IsPointer(entry)) {
+-        return false;
++    const uint32_t stage = Stage(ctx);
++    if (stage == 0) {
++        s_choosing = false;
++        g_textOnInOperation = false;
++        return;
++    }
++    if (Memory::Read32(stage + kStageState) != kStateStartPart) {
++        return;
++    }
++    const uint32_t part = Memory::Read32(stage + kStagePart);
++    uint32_t kind = PartKind(stage, part);
++    if (kind == kPartSurgeon && g_lastSurgeon != 0 && PartKind(stage, part + 1) == kPartOperation) {
++        Memory::Write32(kSurgeonChosen, static_cast<uint32_t>(g_lastSurgeon - 1));
++        Memory::Write32(stage + kStagePart, part + 1);
++        kind = kPartOperation;
++        RT_LOG(RT_TAG_MOD) << "Straight to the operation, with surgeon " << g_lastSurgeon << std::endl;
++    } else if (kind == kPartOperation && s_choosing) {
++        const int chosen = Memory::Read32(kSurgeonChosen) == 0 ? 1 : 2;
++        if (chosen != g_lastSurgeon) {
++            g_lastSurgeon = chosen;
++            // With the decimals it stays a number, not on or off.
++            char text[8];
++            std::snprintf(text, sizeof text, "%d.0", chosen);
++            RuntimeConfigFile::WriteSetting("mods", kLastSurgeonKey, text);
++        }
++        RT_LOG(RT_TAG_MOD) << "Straight to the operation: surgeon " << chosen << " remembered" << std::endl;
+     }
+-    const uint32_t part = Memory::Read32(stage + 0x18u);
+-    const uint32_t parts = Memory::Read32(entry + 4);
+-    return part < Memory::Read32(entry + 8) && IsPointer(parts) &&
+-           Memory::Read32(parts + part * 8) < kPartOperation;
++    s_choosing = kind == kPartSurgeon;
++    g_textOnInOperation = kind == kPartOperation;
++}
++
++// After the game's own frame of the text: its fast text as the mods want it.
++void KeepFastText() {
++    static bool s_kept = false;
++    const bool toggling = g_skipText && g_toggleText;
++    const bool minusHeld = (Memory::Read32(kButtonsHeld) & kButtonMinus) != 0;
++    if ((Memory::Read32(kButtonsPressed) & kButtonMinus) != 0) {
++        const bool on = g_textOn || g_textOnInOperation;
++        g_textOnInOperation = false;
++        g_textOn = toggling && !on;
++    }
++    g_textOn = g_textOn && toggling;
++    const bool want = g_textOn || g_textOnInOperation || (g_skipText && !toggling && minusHeld);
++    const uint32_t flags = Memory::Read32(kTextFlags);
++    const bool fast = (flags & kTextFast) != 0;
++    if (want && !fast && (flags & kTextForbidden) == 0 && Memory::Read32(kMessages) != 0) {
++        Memory::Write32(kTextFlags, flags | kTextFast | kTextChanged);
++    } else if (!want && fast && (s_kept || toggling)) {
++        Memory::Write32(kTextFlags, (flags & ~kTextFast) | kTextChanged);
++    }
++    s_kept = want;
+ }
+ 
+ // How many letters a window shows.
+@@ -265,27 +390,19 @@ void AfterEpisodeChoice(CpuContext* ctx) {
+ }
+ 
+ void RunMessages(CpuContext* ctx) {
+-    static bool s_holding = false;
+     const uint32_t task = ctx->gpr[3];
+     const uint32_t pressed = Memory::Read32(kButtonsPressed);
+     const bool readOn = ReadOn(ctx) && (Memory::Read32(kTextFlags) & (kTextForbidden | kTextFast)) == 0;
+     if (readOn) {
+         Memory::Write32(kButtonsPressed, pressed | kButtonA);
+     }
++    GoStraight(ctx);
+     ctx->gpr[3] = task;
+     GuestFunctions::BaseTranslation(0x8017962Cu)(ctx);
+     if (readOn) {
+         Memory::Write32(kButtonsPressed, pressed);
+     }
+-    const uint32_t flags = Memory::Read32(kTextFlags);
+-    const bool hold =
+-        g_holdText && (Memory::Read32(kButtonsHeld) & kButtonMinus) != 0 && (flags & kTextForbidden) == 0;
+-    if (hold && (flags & kTextFast) == 0) {
+-        Memory::Write32(kTextFlags, flags | kTextFast | kTextChanged);
+-    } else if (!hold && s_holding && (flags & kTextFast) != 0) {
+-        Memory::Write32(kTextFlags, (flags & ~kTextFast) | kTextChanged);
+-    }
+-    s_holding = hold;
++    KeepFastText();
+ }
+ 
+ } // namespace NewBloodComfort

@@ -98,3 +98,4 @@ aurora-main aurora-wide-picture-band-pieces
 . trauma-center-game-name
 . online-second-opinion
 . online-same-package
+. new-blood-straight-to-operation
