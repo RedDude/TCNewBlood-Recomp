@@ -1,7 +1,7 @@
 """Two copies of New Blood on this PC meet in the lobby (F10 > Online), open again and play online.
 
     python tools/play_lobby_here.py --game <folder of the built game> [--retraces 2400] [--seed 1]
-        [--whole-operation] [--lag 40] [--jitter 10] [--loss 5] [--work <folder>]
+        [--whole-operation] [--operation so:1-2] [--lag 40] [--jitter 10] [--loss 5] [--work <folder>]
 
 Everything goes through a relay that delays, reorders and drops packets, the lobby's too.
 
@@ -82,6 +82,7 @@ def main() -> int:
     parser.add_argument("--retraces", type=int, default=2400, help="how long to play (60 are a second)")
     parser.add_argument("--whole-operation", action="store_true", help="stop when the operation ends")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--operation", help="such as 1-3, or so:1-2 for one of Second Opinion's")
     parser.add_argument("--lag", type=float, default=40, help="milliseconds each way")
     parser.add_argument("--jitter", type=float, default=10, help="up to this many more or fewer")
     parser.add_argument("--loss", type=float, default=5, help="packets lost, out of 100")
@@ -115,6 +116,8 @@ def main() -> int:
                 "NB_DET_FAST": "1",
                 "NB_DET_HASH": str(folder / "fingerprints.txt"),
             }
+            if arguments.operation:
+                environment["NB_LOBBY_OPERATION"] = arguments.operation
             with (folder / "log.txt").open("wb") as log:
                 games.append(
                     subprocess.Popen(

@@ -1,0 +1,412 @@
+diff --git a/runtime/include/bluetooth/lobby.h b/runtime/include/bluetooth/lobby.h
+index 5593623..debd300 100644
+--- a/runtime/include/bluetooth/lobby.h
++++ b/runtime/include/bluetooth/lobby.h
+@@ -32,5 +32,9 @@ bool AsksForTheBar();
+ void RoomBeforeTheGame();
+ // Whether this copy is an online game, where whatever changes the game's memory must stay as agreed.
+ bool Playing();
++// Who has Second Opinion's disc in this online game, the same answer on both PCs: Both is the same disc, and
++// One also when they have different ones. Its operations can be played only with Both.
++enum class Discs { None, One, Both };
++Discs SecondOpinion();
+ 
+ } // namespace Lobby
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+index 08469a5..84ad971 100644
+--- a/runtime/src/hle/bluetooth/lobby.cpp
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -44,6 +44,7 @@
+ #include <filesystem>
+ #include <mutex>
+ #include <string>
++#include <string_view>
+ #include <thread>
+ #include <type_traits>
+ #include <utility>
+@@ -66,7 +67,7 @@ void CloseSocket(Socket s) { close(s); }
+ 
+ constexpr uint32_t kMagic = 0x424C424Eu; // "NBLB"
+ constexpr uint32_t kSaveMagic = 0x534C424Eu; // "NBLS"
+-constexpr uint32_t kVersion = 2;
++constexpr uint32_t kVersion = 3;
+ constexpr int kDefaultPort = 27500;
+ constexpr auto kSendEvery = std::chrono::milliseconds(50);
+ constexpr auto kSilent = std::chrono::seconds(4);        // then the other is not there
+@@ -83,7 +84,8 @@ struct Choices {
+     uint8_t briefing = 1, controlMode = 0, widescreen = 0, delay = 4;
+     char language[12] = "english";
+     uint8_t menus = 0; // 1: both start at the title and choose in the game's own screens
+-    uint8_t zero[3] = {};
++    uint8_t secondOpinion = 0; // 1: the chapter and the episode are Second Opinion's
++    uint8_t zero[2] = {};
+     uint32_t saveSize = 0, saveHash = 0; // the first player's save, which both play with then
+ };
+ struct Packet {
+@@ -97,13 +99,15 @@ struct Packet {
+     Choices choices;
+     char name[24];
+     uint32_t saveHere; // how much of the first player's save the second one has
++    uint32_t secondOpinion; // the fingerprint of the sender's disc of it, 0 without one
++    uint32_t zeroToo;
+ };
+ // A piece of that save, from the first player to the second.
+ struct SavePiece {
+     uint32_t magic, size, hash, offset, count;
+     uint8_t bytes[1024];
+ };
+-static_assert(std::is_trivially_copyable_v<Packet> && sizeof(Choices) == 32 && sizeof(Packet) == 96 &&
++static_assert(std::is_trivially_copyable_v<Packet> && sizeof(Choices) == 32 && sizeof(Packet) == 104 &&
+                   sizeof(SavePiece) == 1044,
+               "both PCs must agree on the layout");
+ 
+@@ -123,6 +127,7 @@ struct Shared {
+     bool otherReady = false;
+     bool otherSameBuild = true;
+     std::string otherName;
++    uint32_t secondOpinion = 0, otherSecondOpinion = 0; // the fingerprints of their discs of it
+     float roundTrip = -1.0f; // ms
+     std::string message;
+     std::string bind;   // the address the first player listens on; empty: all
+@@ -277,12 +282,20 @@ void TakeSavePiece(const SavePiece& piece, size_t size) {
+ }
+ 
+ // ---------------------------------------------------------------- the choices
++// The same on both PCs, whichever asks.
++Discs WhoHasSecondOpinion(const Shared& shared) {
++    if (shared.secondOpinion == 0 && shared.otherSecondOpinion == 0) {
++        return Discs::None;
++    }
++    return shared.secondOpinion == shared.otherSecondOpinion ? Discs::Both : Discs::One;
++}
++
+ bool Valid(const Choices& choices) {
+     const auto end = std::find(std::begin(choices.language), std::end(choices.language), '\0');
+     return choices.chapter >= 1 && choices.chapter <= 11 && choices.episode >= 1 && choices.episode <= 16 &&
+            choices.difficulty >= 1 && choices.difficulty <= 3 && choices.surgeon <= 2 && choices.briefing <= 1 &&
+            choices.controlMode < RuntimeConfigFile::kControlModes.size() && choices.widescreen <= 1 &&
+-           choices.menus <= 1 && choices.saveSize <= kMostSave && choices.delay >= 1 && choices.delay <= 30 && end != std::end(choices.language) &&
++           choices.menus <= 1 && choices.secondOpinion <= 1 && choices.saveSize <= kMostSave && choices.delay >= 1 && choices.delay <= 30 && end != std::end(choices.language) &&
+            RuntimeConfigFile::IsSupportedLanguage(choices.language);
+ }
+ 
+@@ -314,6 +327,11 @@ void Finish(Socket socket, Phase phase, const char* message) {
+ 
+ void Talk(bool hosts, std::string place, int port) {
+     const uint64_t build = Build();
++    const uint32_t secondOpinion = NewBloodSecondOpinion::Fingerprint();
++    {
++        const std::lock_guard<std::mutex> lock(g_mutex);
++        g_shared.secondOpinion = secondOpinion;
++    }
+     Socket socket = StartSockets() ? ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) : kNoSocket;
+     sockaddr_in address{};
+     address.sin_family = AF_INET;
+@@ -359,6 +377,7 @@ void Talk(bool hosts, std::string place, int port) {
+         packet.magic = kMagic;
+         packet.version = kVersion;
+         packet.build = build;
++        packet.secondOpinion = secondOpinion;
+         packet.player = hosts ? 0 : 1;
+         packet.stamp = milliseconds();
+         packet.echo = theirStamp;
+@@ -444,6 +463,7 @@ void Talk(bool hosts, std::string place, int port) {
+             }
+             g_shared.otherHere = true;
+             g_shared.otherName = packet.name;
++            g_shared.otherSecondOpinion = packet.secondOpinion;
+             g_shared.otherSameBuild = build != 0 && packet.build == build && packet.version == kVersion;
+             if (packet.echo != 0) {
+                 const auto trip = static_cast<int32_t>(theirStampAt - packet.echo - packet.held);
+@@ -570,6 +590,9 @@ void SetVariable(const char* name, const std::string& value) { // empty: none
+ #endif
+ }
+ 
++constexpr const char* kOnlineVariables[] = {"NB_DET", "NB_NET", "NB_NET_DELAY", "NB_ONLINE_DATA",
++                                            "NB_ONLINE_SECOND_OPINION"};
++
+ // Closes this copy and opens the game again with the variables set. Comes back only if it cannot.
+ void OpenAgain() {
+ #ifdef _WIN32
+@@ -596,7 +619,8 @@ void OpenAgain() {
+ // The data folder of online play: the player's settings, except whatever the game itself can notice, which
+ // is the same on both PCs, and no save, or the first player's to choose from in the game's own screens. False
+ // if it could not be made.
+-bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices, const std::vector<uint8_t>& save) {
++bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices, const std::vector<uint8_t>& save,
++                   bool secondOpinion) {
+     namespace fs = std::filesystem;
+     const fs::path usual = RuntimeConfigFile::ApplicationDataDirectory();
+     std::error_code ec;
+@@ -632,18 +656,22 @@ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices,
+     std::snprintf(mods, sizeof mods,
+                   "{ new_blood_quick_start = true, new_blood_quick_chapter = %d.0, new_blood_quick_episode = %d.0, "
+                   "new_blood_quick_difficulty = %d.0, new_blood_quick_surgeon = %d.0, new_blood_quick_players = 2.0, "
+-                  "new_blood_quick_briefing = %s, new_blood_skip_startup_screens = true, "
++                  "new_blood_quick_briefing = %s, new_blood_quick_game = %d.0, new_blood_skip_startup_screens = true, "
+                   "new_blood_skip_opening = true }",
+                   choices.chapter, choices.episode, choices.difficulty, choices.surgeon,
+-                  choices.briefing != 0 ? "true" : "false");
++                  choices.briefing != 0 ? "true" : "false", choices.secondOpinion != 0 && secondOpinion ? 2 : 1);
+     if (choices.menus != 0) {
+         std::snprintf(mods, sizeof mods, "{ new_blood_skip_startup_screens = true, new_blood_skip_opening = true }");
+     }
+     // Whole tables: a mod, a save folder or replaced disc files on one PC only would tell the games apart.
+     const std::string disc =
+         RuntimeConfigFile::PathToUtf8(fs::absolute(RuntimeConfigFile::ResolvedDvdRoot(), ec));
+-    return !ec && set("", "mods", mods) &&
+-           set("", "paths", "{ dvd_root = " + RuntimeConfigFile::FormatString(disc) + " }") &&
++    std::string paths = "dvd_root = " + RuntimeConfigFile::FormatString(disc);
++    if (secondOpinion) {
++        const fs::path theirs = fs::absolute(NewBloodSecondOpinion::Folder(), ec);
++        paths += ", second_opinion_root = " + RuntimeConfigFile::FormatString(RuntimeConfigFile::PathToUtf8(theirs));
++    }
++    return !ec && set("", "mods", mods) && set("", "paths", "{ " + paths + " }") &&
+            set("console", "language", RuntimeConfigFile::FormatString(choices.language)) &&
+            set("video", "widescreen", choices.widescreen != 0 ? "true" : "false") &&
+            set("controls", "mode",
+@@ -654,9 +682,10 @@ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices,
+ void Launch(const Shared& agreed, bool hosts) {
+     std::filesystem::path folder = RuntimeConfigFile::ApplicationDataDirectory();
+     folder.replace_filename(folder.filename().concat("-Online"));
++    const Discs discs = WhoHasSecondOpinion(agreed);
+     bool prepared = false;
+     try {
+-        prepared = PrepareFolder(folder, agreed.choices, agreed.save);
++        prepared = PrepareFolder(folder, agreed.choices, agreed.save, discs == Discs::Both);
+     } catch (const std::exception& error) {
+         std::fprintf(stderr, "[lobby] %s\n", error.what());
+     }
+@@ -667,9 +696,10 @@ void Launch(const Shared& agreed, bool hosts) {
+                                     : agreed.target + ":" + port);
+         SetVariable("NB_NET_DELAY", std::to_string(agreed.choices.delay));
+         SetVariable("NB_ONLINE_DATA", RuntimeConfigFile::PathToUtf8(folder));
++        SetVariable("NB_ONLINE_SECOND_OPINION", discs == Discs::Both ? "both" : discs == Discs::One ? "one" : "");
+         SetVariable("NB_LOBBY", "");
+         OpenAgain();
+-        for (const char* name : {"NB_DET", "NB_NET", "NB_NET_DELAY", "NB_ONLINE_DATA"}) {
++        for (const char* name : kOnlineVariables) {
+             SetVariable(name, "");
+         }
+     }
+@@ -762,6 +792,8 @@ void DrawIdle(const std::string& message) {
+     ImGui::TextDisabled("or both can use a private network such as Tailscale or ZeroTier.");
+ }
+ 
++constexpr const char* kNotBoth = "Second Opinion's operations need the same disc of it on both PCs.";
++
+ void DrawRoom(Shared& shared) {
+     static const char* const kDifficulties[] = {"Easy", "Normal", "Hard"};
+     static const char* const kSurgeons[] = {"Ask in the game", "Markus", "Valerie"};
+@@ -804,9 +836,21 @@ void DrawRoom(Shared& shared) {
+     }
+     ImGui::BeginDisabled(!hosts || shared.start || choices.menus != 0);
+     int chapter = choices.chapter, episode = choices.episode;
+-    changed |= NewBloodQuickStart::ChooseOperation("Operation##online", chapter, episode);
++    const Discs discs = shared.otherHere ? WhoHasSecondOpinion(shared) : Discs::None;
++    bool theirs = choices.secondOpinion != 0;
++    if (hosts && theirs && discs != Discs::Both) { // the other player who had it left
++        chapter = episode = 1;
++        theirs = false;
++        changed = true;
++    }
++    changed |= NewBloodQuickStart::ChooseOperation("Operation##online", chapter, episode,
++                                                   theirs || discs == Discs::Both ? &theirs : nullptr);
++    choices.secondOpinion = theirs ? 1 : 0;
+     choices.chapter = static_cast<uint8_t>(chapter);
+     choices.episode = static_cast<uint8_t>(episode);
++    if (discs == Discs::One) {
++        ImGui::TextDisabled("%s", kNotBoth);
++    }
+     changed |= Pick("Difficulty", choices.difficulty, kDifficulties, 3, 1);
+     changed |= Pick("Surgeon", choices.surgeon, kSurgeons, 3, 0);
+     bool briefing = choices.briefing != 0;
+@@ -903,6 +947,16 @@ void BeginByItself() {
+     } else {
+         g_automatic = true;
+         g_shared.choices.surgeon = 1;
++        // For tests: NB_LOBBY_OPERATION=<chapter>-<episode>, with "so:" before it for Second Opinion's.
++        if (const char* operation = std::getenv("NB_LOBBY_OPERATION")) {
++            const bool theirs = std::strncmp(operation, "so:", 3) == 0;
++            int chapter = 0, episode = 0;
++            if (std::sscanf(operation + (theirs ? 3 : 0), "%d-%d", &chapter, &episode) == 2) {
++                g_shared.choices.chapter = static_cast<uint8_t>(chapter);
++                g_shared.choices.episode = static_cast<uint8_t>(episode);
++                g_shared.choices.secondOpinion = theirs ? 1 : 0;
++            }
++        }
+     }
+     Begin(hosts, hosts && address.empty() ? "" : address, port);
+ }
+@@ -911,8 +965,11 @@ void DrawOnline() {
+     ImGui::TextUnformatted(Netplay::Status() == Netplay::Link::Playing ? "You are playing online."
+                                                                        : "The other player is not here any more.");
+     ImGui::TextDisabled("The mods, the controls' mode and the picture's shape stay as both agreed.");
++    if (SecondOpinion() == Discs::One) {
++        ImGui::TextDisabled("%s", kNotBoth);
++    }
+     if (ImGui::Button("Go back to my own game")) {
+-        for (const char* name : {"NB_DET", "NB_NET", "NB_NET_DELAY", "NB_ONLINE_DATA"}) {
++        for (const char* name : kOnlineVariables) {
+             SetVariable(name, "");
+         }
+         OpenAgain();
+@@ -938,6 +995,15 @@ void DrawLost() {
+ 
+ bool Playing() { return Netplay::Enabled(); }
+ 
++Discs SecondOpinion() {
++    static const Discs s_discs = [] {
++        const char* discs = std::getenv("NB_ONLINE_SECOND_OPINION");
++        const std::string_view text = discs != nullptr ? discs : "";
++        return text == "both" ? Discs::Both : text == "one" ? Discs::One : Discs::None;
++    }();
++    return s_discs;
++}
++
+ // The window's events while the room shows. The keys are the room's: the settings overlay, which has F10 and
+ // asks on Escape whether to close, does not get them. Answers the last one pressed.
+ SDL_Scancode RoomEvents() {
+diff --git a/runtime/src/hle/game_mods/new_blood_mods.h b/runtime/src/hle/game_mods/new_blood_mods.h
+index 2eacbd5..abf2977 100644
+--- a/runtime/src/hle/game_mods/new_blood_mods.h
++++ b/runtime/src/hle/game_mods/new_blood_mods.h
+@@ -4,6 +4,7 @@
+ #include "guest_abi/cpu_context.h"
+ 
+ #include <cstdint>
++#include <filesystem>
+ #include <span>
+ #include <string>
+ #include <vector>
+@@ -30,6 +31,10 @@ std::span<const Operation> Operations();
+ const Operation* Find(int chapter, int episode);
+ // Whether its disc is there.
+ bool Available();
++// Its folder, and a number out of every file of it that is read here: the same on two PCs only if online play
++// can stay the same with it. 0 without the disc. Reading them takes a moment the first time.
++std::filesystem::path Folder();
++uint32_t Fingerprint();
+ // From here on the game plays that operation when that chapter and episode are started: its parts are
+ // choosing the surgeon and the operation. False if it could not be read.
+ bool Begin(int chapter, int episode);
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index f6ab49a..b700d73 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -53,6 +53,7 @@
+ #include <cctype>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstring>
+ #include <filesystem>
+ #include <fstream>
+ #include <optional>
+@@ -605,7 +606,13 @@ void PlaySound(uint32_t sound, CpuContext* ctx) {
+ 
+ bool HasButton() {
+     static const bool s_available = !Disc().empty();
+-    return s_available && !Lobby::Playing();
++    // Online both games show the same, or their memory would not be: also to a player without the disc.
++    return Lobby::Playing() ? Lobby::SecondOpinion() != Lobby::Discs::None : s_available;
++}
++
++// Grey, and it does nothing: online, and not both have the same disc.
++bool ButtonIsOff() {
++    return Lobby::Playing() && Lobby::SecondOpinion() != Lobby::Discs::Both;
+ }
+ 
+ // The shapes of the body in 1-1, with one view more. A file has a word, "MHD1", three words, how many views
+@@ -666,7 +673,54 @@ std::span<const Operation> Operations() {
+ }
+ 
+ bool Available() {
+-    return !Disc().empty();
++    return !Disc().empty() && (!Lobby::Playing() || Lobby::SecondOpinion() == Lobby::Discs::Both);
++}
++
++fs::path Folder() {
++    return Disc();
++}
++
++uint32_t Fingerprint() {
++    static const uint32_t s_fingerprint = [] {
++        if (Disc().empty()) {
++            return 0u;
++        }
++        std::error_code ec;
++        const fs::path operation = Disc() / "files" / "operation";
++        std::vector<std::pair<std::string, fs::path>> files{{"main.dol", Disc() / "sys" / "main.dol"}};
++        for (const fs::path& folder :
++             {operation, operation / "data", operation / "hit", Disc() / "files" / "sprite" / "bustup"}) {
++            for (fs::directory_iterator at(folder, ec), end; !ec && at != end; at.increment(ec)) {
++                std::string name = RuntimeConfigFile::PathToUtf8(at->path().filename());
++                std::transform(name.begin(), name.end(), name.begin(),
++                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++                std::error_code failed;
++                if (at->is_regular_file(failed) && (folder != operation || name.starts_with("msg_ope"))) {
++                    files.emplace_back(name, at->path());
++                }
++            }
++        }
++        std::sort(files.begin(), files.end());
++        uint64_t hash = 0x9E3779B97F4A7C15ull;
++        const auto add = [&](const uint8_t* from, size_t size) {
++            for (size_t i = 0; i < size; i += 8) {
++                uint64_t word = 0;
++                std::memcpy(&word, from + i, std::min<size_t>(8, size - i));
++                hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;
++                hash ^= hash >> 32;
++            }
++        };
++        for (const auto& [name, path] : files) {
++            Bytes bytes;
++            if (!ReadFile(path, bytes)) {
++                return 0u;
++            }
++            add(reinterpret_cast<const uint8_t*>(name.data()), name.size());
++            add(bytes.data(), bytes.size());
++        }
++        return std::max(static_cast<uint32_t>(hash), 1u);
++    }();
++    return s_fingerprint;
+ }
+ 
+ const Operation* Find(int chapter, int episode) {
+@@ -801,15 +855,15 @@ void RunModeTouched(uint32_t function, CpuContext* ctx) {
+         HasButton() && (Memory::Read32(ctx->gpr[3] + kShown) & 2) != 0 && x * x + y * y <= kRadius * kRadius;
+     GuestFunctions::BaseTranslation(function)(ctx);
+     const uint32_t answer = ctx->gpr[3];
+-    if (over && !s_over) {
++    if (over && !s_over && !ButtonIsOff()) {
+         PlaySound(0, ctx);
+         ctx->gpr[3] = answer;
+     }
+-    s_over = over;
++    s_over = over && !ButtonIsOff();
+     const uint32_t pressed = Memory::Read32(kButtonsPressed);
+     const uint32_t choose = Memory::Read32(kChooseButtons);
+     if (over && (pressed & choose) != 0) {
+-        s_pressed = true;
++        s_pressed = !ButtonIsOff();
+         Memory::Write32(kButtonsPressed, pressed & ~choose);
+     }
+ }
+@@ -841,7 +895,7 @@ void RunModeDraw(uint32_t function, CpuContext* ctx) {
+     const Kept kept = Copy(kText, 4);
+     Memory::Write32(kText, s_list.open ? 0x534F0000u : 0x4E420000u); // "SO", "NB"
+     InvokeIndirectCpu(kSetUpDrawing, ctx);
+-    ctx->gpr[3] = 0xFFE9A8FFu;
++    ctx->gpr[3] = ButtonIsOff() ? 0x8080809Fu : 0xFFE9A8FFu;
+     ctx->gpr[4] = kText;
+     ctx->fpr[1].d = s_drawnX + 28;
+     ctx->fpr[2].d = s_drawnY + 2;
+@@ -867,7 +921,7 @@ void RunPicture(uint32_t function, CpuContext* ctx) {
+         constexpr uint32_t kTogether[] = {0x70, 0x8D};
+         ctx->fpr[2].d += kButtonBelow;
+         if (which == kRing) {
+-            ctx->gpr[3] = 0xFF;
++            ctx->gpr[3] = ButtonIsOff() ? 0x50 : 0xFF;
+             ctx->gpr[5] = s_over ? kRingTouched : kRing;
+         } else if (which == kRingTouched || which == kTitle || which == kTitleGlow) {
+             return;

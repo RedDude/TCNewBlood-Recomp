@@ -1,0 +1,110 @@
+diff --git a/runtime/include/trauma_center_disc.h b/runtime/include/trauma_center_disc.h
+index 2c235cd..a2d27ee 100644
+--- a/runtime/include/trauma_center_disc.h
++++ b/runtime/include/trauma_center_disc.h
+@@ -42,6 +42,13 @@ inline bool AnyGame() noexcept {
+     return Running() || NewBlood();
+ }
+ 
++// The running game's name, for its window, its F10 bar and its messages.
++// El nombre del juego que corre, para su ventana, su barra de F10 y sus mensajes.
++inline const char* Title() noexcept {
++    return NewBlood() ? "Trauma Center: New Blood"
++                      : Running() ? "Trauma Center: Second Opinion" : "WiiCompiled";
++}
++
+ // Where the running disc keeps something: usa on the USA disc, europe on the European one.
+ inline uint32_t Address(uint32_t usa, uint32_t europe) noexcept {
+     return Europe() ? europe : usa;
+diff --git a/runtime/resources/WiiCompiled.rc b/runtime/resources/WiiCompiled.rc
+index 2b06eb8..72b9e93 100644
+--- a/runtime/resources/WiiCompiled.rc
++++ b/runtime/resources/WiiCompiled.rc
+@@ -1 +1,27 @@
+ 1 ICON "WiiCompiled.ico"
++
++// The name Windows shows for the program (Task Manager, the file's properties). The Windows package
++// builds only New Blood. El nombre que Windows muestra del programa.
++1 VERSIONINFO
++FILEVERSION 1,0,0,0
++PRODUCTVERSION 1,0,0,0
++FILEOS 0x40004L
++FILETYPE 0x1L
++BEGIN
++    BLOCK "StringFileInfo"
++    BEGIN
++        BLOCK "040904B0"
++        BEGIN
++            VALUE "FileDescription", "Trauma Center: New Blood"
++            VALUE "FileVersion", "1.0.0.0"
++            VALUE "InternalName", "TraumaCenterNB"
++            VALUE "OriginalFilename", "TraumaCenterNB.exe"
++            VALUE "ProductName", "Trauma Center: New Blood"
++            VALUE "ProductVersion", "1.0.0.0"
++        END
++    END
++    BLOCK "VarFileInfo"
++    BEGIN
++        VALUE "Translation", 0x409, 1200
++    END
++END
+diff --git a/runtime/src/host_cpu_baseline.cpp b/runtime/src/host_cpu_baseline.cpp
+index 50f2933..49d1568 100644
+--- a/runtime/src/host_cpu_baseline.cpp
++++ b/runtime/src/host_cpu_baseline.cpp
+@@ -215,7 +215,7 @@ void WriteStdErrEarly(const char* text) {
+     WriteStdErrEarly("\n");
+ 
+ #if defined(_WIN32)
+-    ::MessageBoxA(nullptr, message.data, "WiiCompiled - Unsupported Processor",
++    ::MessageBoxA(nullptr, message.data, "Trauma Center - Unsupported Processor",
+                   MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
+     // Leave through the OS rather than exit(): the C++ dynamic initializers
+     // have not run yet, so there is no constructed program state to unwind and
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index cc8f0b8..96bce26 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -879,9 +879,9 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details)
+                 message.append("\n\n[Additional details were written to the crash log.]");
+             }
+         }
+-        message.append("\n\nSee the WiiCompiled Logs folder for the full diagnostic.");
++        message.append("\n\nSee the Logs folder for the full diagnostic.");
+ #if defined(_WIN32)
+-        ::MessageBoxA(nullptr, message.c_str(), "WiiCompiled - Fatal Error",
++        ::MessageBoxA(nullptr, message.c_str(), TraumaCenterDisc::Title(),
+                       MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
+ #else
+         // The shipped product is Windows-first. Keep non-Windows builds safe
+@@ -1482,7 +1482,7 @@ int RuntimeMain(int argc, char** argv) {
+         // We use auto backend (or specific if needed) and set a default window size.
+         // This is required for GX commands (like texture loading) to work.
+         AuroraConfig auroraConfig = {};
+-        auroraConfig.appName = RuntimeProduct::Active().displayName.data();
++        auroraConfig.appName = TraumaCenterDisc::Title();
+         const auto applicationDataDirectory = RuntimeConfigFile::ApplicationDataDirectory();
+         const auto rendererCacheDirectory = applicationDataDirectory / "Cache";
+         std::error_code rendererPathError;
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index ae42b9b..a02629f 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -2164,7 +2164,7 @@ void DrawStartupScreen() {
+                                         ImGuiWindowFlags_NoBringToFrontOnFocus;
+     if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
+         ImGui::SetWindowFontScale(1.25f);
+-        constexpr const char* kTitle = "WiiCompiled";
++        const char* const kTitle = TraumaCenterDisc::Title();
+         const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
+         const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
+         const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
+@@ -2259,7 +2259,7 @@ void DrawTopBar() {
+     ImGui::End();
+     if (!ImGui::BeginMainMenuBar()) return;
+ 
+-    ImGui::TextUnformatted("WiiCompiled");
++    ImGui::TextUnformatted(TraumaCenterDisc::Title());
+     ImGui::Separator();
+     const auto resolutionIt = std::find_if(kResolutions.begin(), kResolutions.end(), [](const ResolutionItem& item) {
+         return std::fabs(item.scale - g_resolutionScale) < 0.001f;

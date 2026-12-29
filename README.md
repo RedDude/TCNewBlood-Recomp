@@ -32,14 +32,16 @@ from your disc.
   mouse and a controller.
 - **Two players**: the mouse and keyboard are the first player's; the second joins with a game
   controller.
+- **Co-op online** (being tested): each at their own PC, with the game's own menus. See
+  [how to play online](#co-op-online).
 - **A real Wii Remote** works too, paired from the launcher.
 - **16:9**, as the game draws it on a widescreen TV.
 - **Control texts that match your controls**: the game's instructions speak of the mouse, the
   keyboard or the controller instead of the Wii Remote.
 - **Quick start** (F10 > Mods): go straight to any operation, choosing the save file, difficulty,
   surgeon and number of players.
-- **Second Opinion's operations in co-op** (being tested): with its disc in the launcher too,
-  a button on the episode screen shows them. See [the details](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
+- **Second Opinion's operations**, alone or in co-op (being tested): with its disc in the launcher too,
+  a button on the episode screen shows them. They work online as well. See [the details](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
 - **Comfort options**, all off at first: skip the start-up screens and the opening movie, offer to
   skip the story the first time too, skip text, hold the click to read on, or go on by itself when
   the voice ends.
@@ -93,11 +95,48 @@ newest file in `UserData/Logs`.
 
 The Linux and macOS packages do not build New Blood yet.
 
-### Second Opinion
+### Co-op online
 
-The Windows package builds only New Blood. If you also have *Second Opinion*'s disc, European (`RKDP01`)
-or USA (`RKDEEB`, only in English), add it in the launcher (*Discs*): it is only extracted, and its operations can then be played inside New
-Blood. To play *Second Opinion* itself, use
+Being tested: so far only tried with two copies on one PC.
+
+1. Both need the same version of this port, with the game already prepared from the same New Blood disc.
+2. One opens *Online* in the launcher, writes a name and presses **Create**. A room opens with an address
+   (such as `192.168.0.10:27500`); click it to copy it, and send it to the other player.
+3. The other opens *Online*, writes that address and presses **Join**. When both are in the room, the game
+   starts by itself.
+4. Player 1 chooses in the game's menus: *Data Load*, then the episode, already in Co-Op. Player 2 presses a
+   button to connect, and has their own pointer in the operation. Each uses their mouse and keyboard.
+   Player 2 picks the tools with the keyboard (1 to 8, or WASD): clicking the ring is only player 1's.
+
+Good to know:
+
+- **Over the internet**, the address in the room is only the one of your own network. Player 1 opens UDP port
+  27500 in their router and gives their public address, or both use a private network such as Tailscale or
+  ZeroTier and give the address it shows.
+- It is played with player 1's saves. Your own are not touched, and **what is saved online is not kept**.
+- The delay of the controls follows the ping, so a near and steady connection feels better. It is lockstep:
+  there is no rollback.
+- **F10 > Online**, inside the game, does the same and also lets player 1 pick the operation, difficulty,
+  surgeon and delay from a list.
+- Real Wii Remotes, fast-forward and mods are off online.
+
+The details are in [docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md#english).
+
+### Second Opinion's operations
+
+Being tested. With *Second Opinion*'s disc, European (`RKDP01`) or USA (`RKDEEB`, only in English), the 47
+operations of its chapters 1 to 8 can be played inside New Blood:
+
+1. Add the disc in the launcher (*Discs*), as well as New Blood's. It is only extracted.
+2. On the Episode Select screen, press the **NB** button below *Mode*. It changes to **SO** and the list shows
+   Second Opinion's operations, all open. Press it again to go back.
+3. Choose the mode and the operation, alone or in co-op. They have no score, and start without their story.
+
+Online, both players need the same Second Opinion disc. If one does not have it, or has the other region's,
+the button is grey and does nothing. More in
+[docs/SECOND_OPINION_IN_NEW_BLOOD.md](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
+
+The Windows package builds only New Blood. To play *Second Opinion* itself, use
 [its own port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
 ### How it is made
@@ -162,14 +201,16 @@ computadora a partir de tu disco.
 - **Se juega con el mouse**: el mouse es el puntero del Wii Remote. Solo mouse, mouse y teclas, o
   mouse y control.
 - **Dos jugadores**: el mouse y el teclado son del primero; el segundo entra con un control.
+- **Cooperativo en línea** (en pruebas): cada uno en su PC, con los menús del propio juego. Ver
+  [cómo jugar en línea](#cooperativo-en-línea).
 - **Un Wii Remote real** también sirve, emparejado desde el launcher.
 - **16:9**, como lo dibuja el juego en una tele ancha.
 - **Textos acordes a tus controles**: las instrucciones del juego hablan del mouse, el teclado o el
   control en lugar del Wii Remote.
 - **Inicio rápido** (F10 > Mods): ve directo a cualquier operación, eligiendo la partida, la
   dificultad, el cirujano y el número de jugadores.
-- **Las cirugías de Second Opinion en cooperativo** (en pruebas): con su disco también en el
-  launcher, un botón en la pantalla de episodios las muestra. Ver [los detalles](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
+- **Las cirugías de Second Opinion**, solo o en cooperativo (en pruebas): con su disco también en el
+  launcher, un botón en la pantalla de episodios las muestra. También se juegan en línea. Ver [los detalles](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
 - **Opciones de comodidad**, todas apagadas al principio: saltar las pantallas del inicio y la
   película de apertura, ofrecer saltar la historia también la primera vez, saltar texto, mantener el
   clic para leer, o avanzar solo cuando termina la voz.
@@ -226,11 +267,48 @@ el mensaje que muestra con el archivo más nuevo de `UserData/Logs`.
 
 Los paquetes de Linux y macOS todavía no compilan New Blood.
 
-### Second Opinion
+### Cooperativo en línea
 
-El paquete de Windows compila solo New Blood. Si también tienes el disco de *Second Opinion*, europeo
-(`RKDP01`) o de EE. UU. (`RKDEEB`, solo en inglés), agrégalo en el launcher (*Discos*): solo se extrae, y sus cirugías se juegan dentro de New
-Blood. Para jugar *Second Opinion* completo, usa
+En pruebas: por ahora solo se probó con dos copias en una misma PC.
+
+1. Los dos necesitan la misma versión de este port, con el juego ya preparado desde el mismo disco de New Blood.
+2. Uno abre *En línea* en el launcher, escribe su nombre y presiona **Crear**. Se abre una sala con una
+   dirección (como `192.168.0.10:27500`); un clic la copia, para mandársela al otro jugador.
+3. El otro abre *En línea*, escribe esa dirección y presiona **Entrar**. Cuando están los dos en la sala, el
+   juego empieza solo.
+4. El jugador 1 elige en los menús del juego: *Data Load* y luego el episodio, ya en Co-Op. El jugador 2
+   aprieta un botón para conectarse y tiene su propio puntero en la operación. Cada uno usa su mouse y teclado.
+   El jugador 2 elige las herramientas con el teclado (1 a 8, o WASD): el clic en el anillo es solo del jugador 1.
+
+Para tener en cuenta:
+
+- **Por internet**, la dirección de la sala es solo la de tu propia red. El jugador 1 abre el puerto UDP 27500
+  en su router y da su dirección pública, o los dos usan una red privada como Tailscale o ZeroTier y dan la
+  dirección que ella muestra.
+- Se juega con las partidas del jugador 1. Las tuyas no se tocan, y **lo que se guarda en línea no se conserva**.
+- El atraso de los controles sigue al ping, así que una conexión cercana y estable se siente mejor. Es
+  lockstep: no hay rollback.
+- **F10 > Online**, dentro del juego, hace lo mismo y además deja al jugador 1 elegir la operación, la
+  dificultad, el cirujano y el atraso en una lista.
+- En línea no funcionan los Wii Remote reales, el avance rápido ni los mods.
+
+Los detalles están en [docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md#español).
+
+### Las cirugías de Second Opinion
+
+En pruebas. Con el disco de *Second Opinion*, europeo (`RKDP01`) o de EE. UU. (`RKDEEB`, solo en inglés), las 47
+operaciones de sus capítulos 1 a 8 se juegan dentro de New Blood:
+
+1. Agrega el disco en el launcher (*Discos*), además del de New Blood. Solo se extrae.
+2. En la selección de episodio, presiona el botón **NB** debajo de *Mode*. Cambia a **SO** y la lista muestra
+   las operaciones de Second Opinion, todas abiertas. Presiónalo otra vez para volver.
+3. Elige el modo y la operación, solo o en cooperativo. No tienen puntaje y empiezan sin su historia.
+
+En línea, los dos necesitan el mismo disco de Second Opinion. Si uno no lo tiene, o tiene el de la otra región,
+el botón se ve gris y no hace nada. Más en
+[docs/SECOND_OPINION_IN_NEW_BLOOD.md](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
+
+El paquete de Windows compila solo New Blood. Para jugar *Second Opinion* completo, usa
 [su propio port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
 ### Cómo está hecho

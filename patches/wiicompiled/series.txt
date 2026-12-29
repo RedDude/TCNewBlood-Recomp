@@ -95,3 +95,5 @@ aurora-main aurora-wide-picture-band-pieces
 . test-bot-tumor-line
 . online-lobby-from-launcher
 . online-room-before-the-game
+. trauma-center-game-name
+. online-second-opinion

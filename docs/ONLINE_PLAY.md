@@ -52,8 +52,14 @@ En este modo no funcionan los Wii Remote reales ni el avance rápido.
 - La sala usa las imágenes y las letras de la pantalla *Load Data*, leídas del disco (`lobby_room.cpp`).
 - **Cancel** o Escape cierra la sala y abre el juego normal.
 
+### Las cirugías de Second Opinion (`patches/wiicompiled/online-second-opinion.patch`)
+
+Se juegan en línea si los dos tienen el mismo disco de Second Opinion: con el botón **NB/SO** de la selección de
+episodio o en F10 > Online. Las dos PC se dicen una huella de los archivos que se leen de él. Si uno no lo tiene, o
+tiene el de la otra región, el botón se ve gris en las dos y no hace nada; si no lo tiene ninguno, no aparece.
+
 `tools/play_lobby_here.py` hace todo eso con dos copias y un bot en cada una, y comprueba que los dos
-operen. Con `--whole-operation` juega hasta que termina la operación.
+operen. Con `--whole-operation` juega hasta que termina la operación, y con `--operation so:1-2` elige cuál.
 
 ### La red (`patches/wiicompiled/online-lockstep.patch`)
 
@@ -139,8 +145,14 @@ Real Wii Remotes and fast-forward do not work in this mode.
 - The room uses the pictures and letters of the *Load Data* screen, read from the disc (`lobby_room.cpp`).
 - **Cancel** or Escape closes the room and opens the usual game.
 
+### Second Opinion's operations (`patches/wiicompiled/online-second-opinion.patch`)
+
+They can be played online if both have the same Second Opinion disc: with the **NB/SO** button of the episode
+screen or in F10 > Online. The two PCs tell each other a fingerprint of the files read from it. If one does not have
+it, or has the other region's, the button is grey on both and does nothing; if neither has it, it is not shown.
+
 `tools/play_lobby_here.py` does all of it with two copies and a bot in each, and checks that both operate.
-With `--whole-operation` it plays until the operation ends.
+With `--whole-operation` it plays until the operation ends, and `--operation so:1-2` says which.
 
 ### The network (`patches/wiicompiled/online-lockstep.patch`)
 

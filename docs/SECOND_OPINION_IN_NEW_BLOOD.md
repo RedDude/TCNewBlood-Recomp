@@ -22,7 +22,7 @@ También están en F10 > Mods > Quick start, con **SO** delante del nombre.
 - Empiezan sin su reunión previa ni sus escenas, y las hace un cirujano de New Blood, con su Healing Touch.
 - Al terminar muestra los resultados de New Blood y vuelve a la lista de episodios. No guarda puntuación
   y deja el progreso como estaba.
-- En línea todavía no se pueden elegir, y el botón no aparece.
+- En línea hacen falta los dos discos iguales; si no, el botón se ve gris ([ONLINE_PLAY.md](ONLINE_PLAY.md)).
 
 ### Cómo funciona (`patches/wiicompiled/new-blood-second-opinion.patch`)
 
@@ -86,7 +86,7 @@ They are also in F10 > Mods > Quick start, with **SO** before the name.
   Touch.
 - At the end it shows New Blood's results and goes back to the episode list. It keeps no score, and leaves
   your progress as it was.
-- They cannot be chosen online yet, and the button is not shown there.
+- Online, both players need the same disc; otherwise the button is grey ([ONLINE_PLAY.md](ONLINE_PLAY.md)).
 
 ### How it works (`patches/wiicompiled/new-blood-second-opinion.patch`)
 
