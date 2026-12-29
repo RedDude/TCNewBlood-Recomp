@@ -202,7 +202,7 @@ jobs:
           cp -a "$wc/projects/trauma-center-so" "$wc/projects/trauma-center-so-europe" "$workspace/projects/"
           cp -a "$artifacts/native-prebuilt-${{ matrix.arch }}" "$workspace/native-prebuilt"
 
-          cp packaging/unix/play.sh packaging/unix/README.txt packaging/windows/recomplauncher.json "$PACKAGE/"
+          cp packaging/unix/play.sh packaging/unix/README.txt packaging/unix/recomplauncher.json "$PACKAGE/"
           chmod +x "$PACKAGE/play.sh"
           # version.txt is the version; build.txt, the commit, tells play.sh that a game built by an
           # older package must be built again.
@@ -227,7 +227,8 @@ jobs:
           python - <<'EOF'
           import json, jsonschema
           schema = json.load(open('/tmp/recomplauncher.schema.json'))
-          jsonschema.validate(json.load(open('packaging/windows/recomplauncher.json')), schema)
+          for system in 'unix', 'windows':
+              jsonschema.validate(json.load(open(f'packaging/{system}/recomplauncher.json')), schema)
           print('recomplauncher.json passes the schema')
           EOF
 

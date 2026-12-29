@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-Updates this folder to a newer version of the Trauma Center: Second Opinion port from its GitHub release.
-Actualiza esta carpeta a una versión más nueva del port de Trauma Center: Second Opinion desde GitHub.
+Updates this folder to a newer version of the Trauma Center: New Blood port from its GitHub release.
+Actualiza esta carpeta a una versión más nueva del port de Trauma Center: New Blood desde GitHub.
 
 .DESCRIPTION
 The launcher runs this when its "Update to vX" is chosen (launcher\README.md). It does not need to
@@ -68,9 +68,7 @@ function Write-Log([string]$Line) {
 
 function Get-Processor {
     <# x64 or arm64: what Launcher.exe (or the game) was built for, so the update is the same package. #>
-    foreach ($file in @((Join-Path $root 'Launcher.exe'), (Join-Path $root 'Game\USA\TraumaCenterSO.exe'),
-                        (Join-Path $root 'Game\Europe\TraumaCenterSO.exe'),
-                        (Join-Path $root 'Game\NewBlood\TraumaCenterNB.exe'))) {
+    foreach ($file in @((Join-Path $root 'Launcher.exe'), (Join-Path $root 'Game\NewBlood\TraumaCenterNB.exe'))) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         $stream = [IO.File]::OpenRead($file)
         try {

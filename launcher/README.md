@@ -2,7 +2,7 @@
 
 [Español abajo](#español)
 
-The window the package opens: choose your disc (the USA one, the European one, or both), prepare the
+The window the package opens: choose your disc, prepare the
 game (extract, translate, compile) and play, with the game's options, the controls and the Wii
 Remote pairing in their own screens. Its look is the *Launcher de TCNB Recomp* design: a hospital
 screen in the style of the game's own menus.
@@ -28,21 +28,21 @@ program answers with the game's state; the list of messages is at the top of `we
 of `host/launcher.cpp`. To prepare the game the program runs `play.ps1 -NoStart`, the same script
 `play.cmd` always ran, hidden, and turns its lines into the three steps on the page.
 
-**The discs.** Both discs can be kept. `play.ps1` extracts each to `Disc\RKDEEB` or `Disc\RKDP01`
-and builds it into `Game\USA` or `Game\Europe`; `UserData\discs.txt` remembers them and which one
-plays. *Change disc* shows both: clicking the other one makes it the one that plays, and if it was
-prepared before it opens at once, with nothing to compile. A disc image can also be dropped on the
-window: the page takes the drop and sends the file with its message
+**The discs.** The package builds only New Blood's (`RK2P01`): `play.ps1` extracts it to `Disc\RK2P01`
+and builds it into `Game\NewBlood`. Second Opinion's European disc (`RKDP01`) is optional: it is only
+extracted, to `Disc\RKDP01`, and `[paths] second_opinion_root` in `Config.toml` tells New Blood where to
+read its operations. Any other disc is refused. *Discs* shows both, and `UserData\discs.txt` remembers
+them. A disc image can also be dropped on the window: the page takes the drop and sends the file with its message
 (`postMessageWithAdditionalObjects`), and the program reads its path. Left to WebView2, a dropped
 .rvz or .iso became a download.
 
 **Options and controls.** Every option is a line of `UserData\Config.toml`, the same ones F10
 changes inside the game; they all start as the original game. The keys go to
 `UserData\keyboard_bindings.dat` and the controller buttons to `[controller]` in `Config.toml`
-(the formats are described in `host/launcher.cpp`). The game language only shows with the European
-disc, the only one that has other languages.
+(the formats are described in `host/launcher.cpp`). The game language is the
+disc's own choice of five.
 
-**Mods.** Their own screen: the start-up skips and the story ones, on both discs,
+**Mods.** Their own screen: the start-up skips and the story ones,
 the same switches as F10 > Mods inside the game ([docs/QUALITY_OF_LIFE.md](../docs/QUALITY_OF_LIFE.md)).
 All start off.
 
@@ -70,13 +70,13 @@ pretends to prepare and to pair, so the design can be looked at and clicked thro
 `web/index.html#update` pretends a newer version is out.
 
 **Build.** In CI the package workflow runs `build.ps1 -Package <package folder>`. By hand, from a
-package: `powershell -File launcher\build.ps1 -Package C:\TCSO`.
+package: `powershell -File launcher\build.ps1 -Package C:\TCNB`.
 
 ---
 
 ## Español
 
-La ventana que abre el paquete: eliges tu disco (el de EE. UU., el europeo o los dos), preparas el
+La ventana que abre el paquete: eliges tu disco, preparas el
 juego (extraer, traducir, compilar) y juegas, con las opciones del juego, los controles y el
 emparejamiento del Wii Remote en sus propias pantallas. Su aspecto es el diseño *Launcher de TCNB
 Recomp*: una pantalla de hospital al estilo de los menús del juego.
@@ -89,10 +89,11 @@ Windows 10 y 11). La página manda mensajes y el programa le contesta con el est
 lista está al principio de `web/launcher.js` y de `host/launcher.cpp`. Para preparar el juego, el
 programa corre `play.ps1 -NoStart`, oculto, y convierte sus líneas en los tres pasos de la página.
 
-**Los discos.** Se pueden tener los dos. `play.ps1` extrae cada uno a `Disc\RKDEEB` o `Disc\RKDP01`
-y lo compila en `Game\USA` o `Game\Europe`; `UserData\discs.txt` los recuerda junto con el que se
-juega. *Cambiar de disco* muestra los dos: al hacer clic en el otro pasa a ser el que se juega, y si
-ya estaba preparado se abre enseguida, sin compilar nada. También se puede soltar una imagen del
+**Los discos.** El paquete compila solo el de New Blood (`RK2P01`): `play.ps1` lo extrae a
+`Disc\RK2P01` y lo compila en `Game\NewBlood`. El disco europeo de Second Opinion (`RKDP01`) es
+opcional: solo se extrae, a `Disc\RKDP01`, y `[paths] second_opinion_root` en `Config.toml` le dice a New
+Blood dónde leer sus cirugías. Cualquier otro disco se rechaza. *Discos* muestra los dos, y
+`UserData\discs.txt` los recuerda. También se puede soltar una imagen del
 disco sobre la ventana: la página recibe el archivo y lo manda con su mensaje
 (`postMessageWithAdditionalObjects`), y el programa lee su ruta. Si se dejaba a WebView2, un .rvz o
 .iso soltado se volvía una descarga.
@@ -100,10 +101,10 @@ disco sobre la ventana: la página recibe el archivo y lo manda con su mensaje
 **Opciones y controles.** Cada opción es una línea de `UserData\Config.toml`, las mismas que cambia
 F10 dentro del juego; todas empiezan como el juego original. Las teclas van a
 `UserData\keyboard_bindings.dat` y los botones del control a `[controller]` en `Config.toml`. El
-idioma del juego solo aparece con el disco europeo, el único que trae otros idiomas.
+idioma del juego es uno de los cinco que trae el disco.
 
-**Mods.** Tienen su propia pantalla: los saltos del arranque y los de la historia, en los
-dos discos, las mismas casillas que F10 > Mods dentro del juego. Todos empiezan
+**Mods.** Tienen su propia pantalla: los saltos del arranque y los de la historia,
+las mismas casillas que F10 > Mods dentro del juego. Todos empiezan
 apagados.
 
 **Wii Remote.** *Cómo se juega: WII REMOTE* activa los Wii Remote reales; la pantalla de controles
@@ -128,4 +129,4 @@ finge que prepara y que empareja, para poder ver el diseño y probarlo. `web/ind
 finge que salió una versión nueva.
 
 **Compilar.** En CI, el workflow del paquete corre `build.ps1 -Package <carpeta>`. A mano, desde un
-paquete: `powershell -File launcher\build.ps1 -Package C:\TCSO`.
+paquete: `powershell -File launcher\build.ps1 -Package C:\TCNB`.

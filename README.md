@@ -14,8 +14,7 @@
 A native PC port of *Trauma Center: New Blood* (Wii) by static recompilation: the game's PowerPC
 code is translated to C++ and compiled for your computer, with no emulator, on top of
 [WiiCompiled](https://github.com/patchzyy/wiicompiled)'s runtime. It grew out of the
-[*Trauma Center: Second Opinion* port](https://github.com/RodoLy/TraumaCenterSORecomp), and its
-package still builds that game too.
+[*Trauma Center: Second Opinion* port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
 > **Early test build.** New Blood starts, reaches the title screen and goes into its story and
 > operations on Windows. Not every operation has been played through, so expect rough edges; reports
@@ -96,9 +95,10 @@ The Linux and macOS packages do not build New Blood yet.
 
 ### Second Opinion
 
-The same package also builds *Trauma Center: Second Opinion* (`RKDEEB` or `RKDP01`). For its
-features, releases and achievements, see
-[its repository](https://github.com/RodoLy/TraumaCenterSORecomp).
+The Windows package builds only New Blood. If you also have *Second Opinion*'s European disc (`RKDP01`),
+add it in the launcher (*Discs*): it is only extracted, and its operations can then be played inside New
+Blood. To play *Second Opinion* itself, use
+[its own port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
 ### How it is made
 
@@ -144,8 +144,7 @@ The achievements library in `third_party/RecompAchievements` is under its own
 Un port nativo para PC de *Trauma Center: New Blood* (Wii) por recompilación estática: el código
 PowerPC del juego se traduce a C++ y se compila para tu computadora, sin emulador, sobre el runtime
 de [WiiCompiled](https://github.com/patchzyy/wiicompiled). Nació del
-[port de *Trauma Center: Second Opinion*](https://github.com/RodoLy/TraumaCenterSORecomp), y su
-paquete también compila ese juego.
+[port de *Trauma Center: Second Opinion*](https://github.com/RodoLy/TraumaCenterSORecomp).
 
 > **Versión de prueba temprana.** New Blood arranca, llega a la pantalla de título y entra a su
 > historia y sus operaciones en Windows. No se han jugado todas las operaciones, así que puede tener
@@ -229,9 +228,10 @@ Los paquetes de Linux y macOS todavía no compilan New Blood.
 
 ### Second Opinion
 
-El mismo paquete compila también *Trauma Center: Second Opinion* (`RKDEEB` o `RKDP01`). Sus
-funciones, releases y logros están en
-[su repositorio](https://github.com/RodoLy/TraumaCenterSORecomp).
+El paquete de Windows compila solo New Blood. Si también tienes el disco europeo de *Second Opinion*
+(`RKDP01`), agrégalo en el launcher (*Discos*): solo se extrae, y sus cirugías se juegan dentro de New
+Blood. Para jugar *Second Opinion* completo, usa
+[su propio port](https://github.com/RodoLy/TraumaCenterSORecomp).
 
 ### Cómo está hecho
 

@@ -3,11 +3,18 @@
 [Español abajo](#español)
 
 [RecompLauncher](https://recomplauncher.com) installs and starts PC ports from their GitHub
-releases. Every package carries a `recomplauncher.json` (from `packaging/windows/`), the file
+releases. Every package carries a `recomplauncher.json`, the file
 RecompLauncher reads to know how to set the game up, how to start it and which settings to show
 on its page. Its format is RecompLauncher's own: `docs/DEVELOPERS.md`, `docs/ADD-SUPPORT.md` and
 `docs/recomplauncher.schema.json` in [its repository](https://github.com/elripalda/RecompLauncher).
-There the port is called **Trauma Center: Second Recompinion**.
+
+There are two: `packaging/windows/recomplauncher.json` is New Blood's (`RK2P01`), the only game the
+Windows package builds, and `packaging/unix/recomplauncher.json` is Second Opinion's (`RKDEEB`,
+`RKDP01`), which the Linux and macOS packages build; there the port is called **Trauma Center:
+Second Recompinion**. The rest of this page describes Second Opinion's. New Blood's is the same but
+for its disc, its own mods, no 4:3 picture settings, and its saves
+(`UserData/NAND/title/00010000/524b3250/data`). Second Opinion's disc, for its operations in New
+Blood, is added in the port's own launcher.
 
 What it says:
 
@@ -58,11 +65,18 @@ from here, and none are written without checking them.
 ## Español
 
 [RecompLauncher](https://recomplauncher.com) instala y abre ports de PC desde sus releases de
-GitHub. Cada paquete trae un `recomplauncher.json` (de `packaging/windows/`), el archivo que
+GitHub. Cada paquete trae un `recomplauncher.json`, el archivo que
 RecompLauncher lee para saber cómo preparar el juego, cómo abrirlo y qué ajustes mostrar en su
 página. El formato es el de RecompLauncher: `docs/DEVELOPERS.md`, `docs/ADD-SUPPORT.md` y
 `docs/recomplauncher.schema.json` en [su repositorio](https://github.com/elripalda/RecompLauncher).
-Ahí el port se llama **Trauma Center: Second Recompinion**.
+
+Hay dos: `packaging/windows/recomplauncher.json` es el de New Blood (`RK2P01`), el único juego que
+compila el paquete de Windows, y `packaging/unix/recomplauncher.json` es el de Second Opinion
+(`RKDEEB`, `RKDP01`), que compilan los de Linux y macOS; ahí el port se llama **Trauma Center:
+Second Recompinion**. Lo demás de esta página describe el de Second Opinion. El de New Blood es igual
+salvo su disco, sus propios mods, sin ajustes de imagen 4:3, y sus partidas
+(`UserData/NAND/title/00010000/524b3250/data`). El disco de Second Opinion, por sus cirugías en New
+Blood, se agrega en el launcher del port.
 
 Lo que dice:
 

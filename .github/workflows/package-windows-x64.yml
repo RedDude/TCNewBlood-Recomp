@@ -89,18 +89,7 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements.txt
           python tools/export_wiicompiled_layer.py --wiicompiled $env:WIICOMPILED --out $env:LAYER
           if ($LASTEXITCODE -ne 0) { throw 'The layer exporter failed.' }
-          $project = Join-Path $env:WIICOMPILED 'projects\trauma-center-so'
-          New-Item -ItemType Directory -Force -Path (Join-Path $project 'native') | Out-Null
-          Copy-Item wiicompiled\RKDEEB.yml (Join-Path $project 'recomp.yml')
-          Copy-Item wiicompiled\RKDEEB-MAP.txt (Join-Path $project 'MAP.txt')
-          Copy-Item (Join-Path $env:LAYER 'native\natives.cpp') (Join-Path $project 'native')
-          # The European disc's project: the runtime's second foreign game column.
-          $europe = Join-Path $env:WIICOMPILED 'projects\trauma-center-so-europe'
-          New-Item -ItemType Directory -Force -Path (Join-Path $europe 'native') | Out-Null
-          Copy-Item wiicompiled\RKDP01.yml (Join-Path $europe 'recomp.yml')
-          Copy-Item wiicompiled\RKDP01-MAP.txt (Join-Path $europe 'MAP.txt')
-          Copy-Item (Join-Path $env:LAYER 'native-europe\natives.cpp') (Join-Path $europe 'native')
-          # New Blood's project: the runtime's third foreign game column.
+          # New Blood's project, the only game the package builds: the runtime's third foreign game column.
           $newBlood = Join-Path $env:WIICOMPILED 'projects\trauma-center-nb-europe'
           New-Item -ItemType Directory -Force -Path (Join-Path $newBlood 'native') | Out-Null
           Copy-Item wiicompiled\RK2P01.yml (Join-Path $newBlood 'recomp.yml')
@@ -201,8 +190,6 @@ jobs:
           Remove-Item (Join-Path $workspace 'aurora-main\.git') -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem (Join-Path $workspace 'aurora-main\extern') -Directory -Force | Remove-Item -Recurse -Force
           New-Item -ItemType Directory -Force -Path (Join-Path $workspace 'projects') | Out-Null
-          Copy-Item (Join-Path $wc 'projects\trauma-center-so') (Join-Path $workspace 'projects\trauma-center-so') -Recurse
-          Copy-Item (Join-Path $wc 'projects\trauma-center-so-europe') (Join-Path $workspace 'projects\trauma-center-so-europe') -Recurse
           Copy-Item (Join-Path $wc 'projects\trauma-center-nb-europe') (Join-Path $workspace 'projects\trauma-center-nb-europe') -Recurse
           Copy-Item (Join-Path $wc 'Launcher\NativeBuildFlags.ps1') $workspace
           Copy-Item (Join-Path $artifacts 'dependencies') (Join-Path $workspace 'Dependencies') -Recurse
@@ -221,7 +208,7 @@ jobs:
           Set-Content (Join-Path $env:PACKAGE 'version.txt') ('v' + (Get-Content VERSION).Trim())
           Set-Content (Join-Path $env:PACKAGE 'build.txt') $env:GITHUB_SHA
           # Makes the runtime keep its settings, saves and logs in UserData next to play.ps1.
-          Set-Content (Join-Path $env:PACKAGE 'portable.txt') 'Trauma Center: Second Opinion keeps its user data in UserData.'
+          Set-Content (Join-Path $env:PACKAGE 'portable.txt') 'Trauma Center: New Blood keeps its user data in UserData.'
           New-Item -ItemType Directory -Force -Path (Join-Path $env:PACKAGE 'licenses') | Out-Null
           Copy-Item LICENSE (Join-Path $env:PACKAGE 'licenses\trauma-center-so-recomp.txt')
           Copy-Item (Join-Path $wc 'LICENSE') (Join-Path $env:PACKAGE 'licenses\wiicompiled.txt')

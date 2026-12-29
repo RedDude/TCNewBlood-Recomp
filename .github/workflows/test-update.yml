@@ -61,11 +61,11 @@ jobs:
           "INSTALLED_LAUNCHER=$second" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           # The launcher offers a new version on its Play screen, so this copy looks played: a disc
           # chosen (UserData\discs.txt) and its game built (only a stand-in file, never started).
-          New-Item -ItemType Directory -Force -Path "$second\UserData", "$second\Game\USA" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$second\UserData", "$second\Game\NewBlood" | Out-Null
           Set-Content 'C:\made-up-disc.rvz' 'not a game'
-          Set-Content "$second\UserData\discs.txt" "current = RKDEEB`r`nRKDEEB = C:\made-up-disc.rvz"
-          Copy-Item "$second\Launcher.exe" "$second\Game\USA\TraumaCenterSO.exe"
-          Set-Content "$second\Game\USA\built-from.txt" "RKDEEB $((Get-Content "$second\build.txt" -Raw).Trim())"
+          Set-Content "$second\UserData\discs.txt" "current = RK2P01`r`nRK2P01 = C:\made-up-disc.rvz"
+          Copy-Item "$second\Launcher.exe" "$second\Game\NewBlood\TraumaCenterNB.exe"
+          Set-Content "$second\Game\NewBlood\built-from.txt" "RK2P01 $((Get-Content "$second\build.txt" -Raw).Trim())"
 
       # As a player does: the launcher offers the new version, its button is pressed, the launcher
       # closes, update.ps1 puts the package in place and opens it again (tools/test_update_with_launcher.py).

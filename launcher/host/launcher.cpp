@@ -1,13 +1,12 @@
 // The launcher program: a window that shows web/index.html (the launcher's page) with Microsoft
 // Edge WebView2, which comes with Windows 10 and 11, and does what the page asks. It started as the
-// Harvest Moon: Animal Parade port's launcher (same author), made for Trauma Center: Second Opinion
-// and its two discs.
+//  Trauma Center: Second Opinion and converted to for Trauma Center: New Blood.
 //
 // What the page asks, and what this program does (see web/launcher.js for the messages):
-//   hello          send the page what it shows: the discs, which one plays, the settings
-//   chooseDisc     ask for a disc image and prepare it: play.ps1 -NoStart -Disc <image>
-//   selectDisc     play the other remembered disc from now on (UserData\discs.txt "current")
-//   play           prepare (quick when nothing changed), then start the game in Game\<disc>
+//   hello          send the page what it shows: the discs, whether the game is prepared, the settings
+//   chooseDisc     ask for a disc image and prepare it: play.ps1 -NoStart -Disc <image>. Second
+//                  Opinion's is only extracted, for its operations in New Blood
+//   play           prepare (quick when nothing changed), then start the game in Game\NewBlood
 //   prepare, rebuild, cancel
 //   setOption      write one setting to UserData\Config.toml (kOptions)
 //   resetOptions   every setting back to the original game
@@ -32,8 +31,8 @@
 // WebView2 loader is OpenWebView2Loader (third_party), compiled in, so no WebView2Loader.dll is needed.
 //
 // El programa del launcher: una ventana que muestra la página web/index.html con WebView2 de
-// Microsoft Edge (viene con Windows 10 y 11) y hace lo que la página le pide: elegir y cambiar de
-// disco, preparar y abrir el juego, guardar las opciones y los controles, y emparejar un Wii Remote.
+// Microsoft Edge (viene con Windows 10 y 11) y hace lo que la página le pide: elegir los
+// discos, preparar y abrir el juego, guardar las opciones y los controles, y emparejar un Wii Remote.
 
 #ifndef UNICODE
 #define UNICODE
@@ -182,29 +181,19 @@ void WriteText(const fs::path& path, const std::string& text) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The discs. play.ps1 builds either: each has its game ID, its folder in Game\ and its name.
-// UserData\discs.txt, written by play.ps1 and by this program, has "current = <ID>" and one
-// "<ID> = <disc image or folder>" line for each disc chosen so far.
+// The discs. play.ps1 builds New Blood's; Second Opinion's European one is only read by New Blood, for
+// its operations. UserData\discs.txt, written by play.ps1, has one "<ID> = <disc image or folder>"
+// line for each disc chosen so far.
 
-struct DiscKind {
-    const wchar_t* id;
-    const wchar_t* folder;  // in Game\ (play.ps1 $supportedDiscs Name)
-    const wchar_t* exe;     // the game's program there (Exe)
-};
-const DiscKind kDiscs[] = {{L"RKDEEB", L"USA", L"TraumaCenterSO.exe"},
-                           {L"RKDP01", L"Europe", L"TraumaCenterSO.exe"},
-                           {L"RK2P01", L"NewBlood", L"TraumaCenterNB.exe"}};
-
-const DiscKind* FindDisc(const std::wstring& id) {
-    for (const auto& disc : kDiscs) if (id == disc.id) return &disc;
-    return nullptr;
-}
+const wchar_t* const kNewBlood = L"RK2P01";
+const wchar_t* const kSecondOpinion = L"RKDP01";
 
 fs::path DiscListPath() { return UserData() / L"discs.txt"; }
-fs::path GameExe(const DiscKind& disc) { return Root() / L"Game" / disc.folder / disc.exe; }
+// Where play.ps1 leaves the game ($discInfo Name and Exe).
+fs::path GameExe() { return Root() / L"Game" / L"NewBlood" / L"TraumaCenterNB.exe"; }
 
 struct DiscList {
-    std::map<std::wstring, std::wstring> entries;  // "current" and the game IDs
+    std::map<std::wstring, std::wstring> entries;  // by game ID
 
     static DiscList Load() {
         DiscList list;
@@ -219,21 +208,7 @@ struct DiscList {
         return list;
     }
 
-    void Save() const {
-        std::string text = "# The discs this package knows and the one that plays (play.ps1 and the launcher write it).\r\n"
-                           "# Los discos que conoce el paquete y el que se juega (los escriben play.ps1 y el launcher).\r\n";
-        if (entries.count(L"current")) text += "current = " + Utf8(entries.at(L"current")) + "\r\n";
-        for (const auto& disc : kDiscs) {
-            if (entries.count(disc.id)) text += Utf8(disc.id) + " = " + Utf8(entries.at(disc.id)) + "\r\n";
-        }
-        WriteText(DiscListPath(), text);
-    }
-
-    const DiscKind* Current() const {
-        const auto found = entries.find(L"current");
-        if (found == entries.end() || !entries.count(found->second)) return nullptr;
-        return FindDisc(found->second);
-    }
+    bool HasGame() const { return entries.count(kNewBlood) != 0; }
 };
 
 // The game ID of an extracted disc folder (sys\boot.bin starts with it), or "".
@@ -246,30 +221,22 @@ std::wstring DiscIdOf(const fs::path& folder) {
     return {};
 }
 
-// Before both discs could be kept there was one, in UserData\disc.txt, extracted to Disc\DATA. Its
-// game ID comes from that extraction (or from the folder itself), and it becomes the current disc.
-// play.ps1 does the same the next time it runs, and then removes disc.txt.
-void ReadOldDisc() {
-    if (fs::exists(DiscListPath())) return;
-    const std::wstring path = Trim(Wide(ReadText(UserData() / L"disc.txt")));
-    if (path.empty()) return;
-    std::wstring id = DiscIdOf(Root() / L"Disc");
-    if (!FindDisc(id)) id = DiscIdOf(path);
-    if (!FindDisc(id)) return;
-    DiscList list;
-    list.entries[L"current"] = id;
-    list.entries[id] = path;
-    list.Save();
+// Second Opinion's disc is ready for New Blood to read: the folder that was chosen, or what play.ps1
+// extracted from the image.
+bool HasSecondOpinion(const DiscList& discs) {
+    const auto found = discs.entries.find(kSecondOpinion);
+    return found != discs.entries.end() &&
+           (DiscIdOf(found->second) == kSecondOpinion || DiscIdOf(Root() / L"Disc" / kSecondOpinion) == kSecondOpinion);
 }
 
-// A disc's game is prepared once play.ps1 has built it and written built-from.txt. Whether it is
+// The game is prepared once play.ps1 has built it and written built-from.txt. Whether it is
 // current (the same main.dol, the same package) is play.ps1's to check when it plays.
 // Built, and by this package: play.ps1 writes "<main.dol's SHA-256> <build.txt>" to built-from.txt,
 // and build.txt (the commit the package was made from) changes with every version. So after an
 // update the page says the game is to be prepared again, which play.ps1 then does.
-bool IsBuilt(const DiscKind& disc) {
-    const fs::path builtFrom = GameExe(disc).parent_path() / L"built-from.txt";
-    if (!fs::exists(GameExe(disc)) || !fs::exists(builtFrom)) return false;
+bool IsBuilt() {
+    const fs::path builtFrom = GameExe().parent_path() / L"built-from.txt";
+    if (!fs::exists(GameExe()) || !fs::exists(builtFrom)) return false;
     const std::wstring package = Trim(Wide(ReadText(Root() / L"build.txt")));
     if (package.empty()) return true;
     const std::wstring built = Trim(Wide(ReadText(builtFrom)));
@@ -351,32 +318,26 @@ struct ConfigFile {
 // Each option on the page and where it lives in Config.toml. "values" pairs each of the page's
 // choices with the line's value (as TOML: "true", "\"bars\"", "2.0"); the first pair is the original
 // game, which is also what the game does when the line is missing. The runtime reads the same keys
-// (WiiCompiled's runtime/include/runtime_config.h); the mods are Trauma Center's own
-// (trauma_center_comfort.cpp).
+// (WiiCompiled's runtime/include/runtime_config.h); the mods are New Blood's own
+// (new_blood_comfort.cpp).
 struct Option {
     const char* page;
     const char* section;
     const char* key;
     std::vector<std::pair<const char*, const char*>> values;
-    // New Blood's own key, where it has one: its mods are others (new_blood_comfort.cpp). An empty
-    // key, here or above, is an option that game does not have.
-    const char* newBloodKey = nullptr;
 };
 
 const std::vector<Option>& Options() {
     static const std::vector<Option> options = {
         {"pause", "controls", "pause_when_unfocused", {{"false", "false"}, {"true", "true"}}},
         {"fastForward", "speed", "hold_to_fast_forward", {{"false", "false"}, {"true", "true"}}},
-        {"skipScreens", "mods", "trauma_center_skip_start_screens", {{"false", "false"}, {"true", "true"}}, "new_blood_skip_startup_screens"},
-        {"skipOpening", "mods", "trauma_center_skip_seen_opening", {{"false", "false"}, {"true", "true"}}, "new_blood_skip_opening"},
+        {"skipScreens", "mods", "new_blood_skip_startup_screens", {{"false", "false"}, {"true", "true"}}},
+        {"skipOpening", "mods", "new_blood_skip_opening", {{"false", "false"}, {"true", "true"}}},
         {"skipLauncher", "launcher", "skip_launcher", {{"false", "false"}, {"true", "true"}}},
-        {"skipStory", "mods", "trauma_center_skip_story_first_time", {{"false", "false"}, {"true", "true"}}, "new_blood_skip_story_first_time"},
-        {"holdText", "mods", "trauma_center_hold_to_skip_text", {{"false", "false"}, {"true", "true"}}, "new_blood_hold_to_skip_text"},
-        {"toggleText", "mods", "trauma_center_toggle_fast_text", {{"false", "false"}, {"true", "true"}}, ""},
-        {"readOn", "mods", "trauma_center_hold_click_to_read_on", {{"false", "false"}, {"true", "true"}}, "new_blood_read_on"},
-        {"readOnVoice", "mods", "", {{"false", "false"}, {"true", "true"}}, "new_blood_read_on_voice"},
-        {"operations", "video", "widescreen", {{"original", "false"}, {"wide", "true"}}},
-        {"scenes", "video", "drawn_scenes", {{"bars", "\"bars\""}, {"zoom", "\"zoom\""}, {"stretch", "\"stretch\""}}},
+        {"skipStory", "mods", "new_blood_skip_story_first_time", {{"false", "false"}, {"true", "true"}}},
+        {"holdText", "mods", "new_blood_hold_to_skip_text", {{"false", "false"}, {"true", "true"}}},
+        {"readOn", "mods", "new_blood_read_on", {{"false", "false"}, {"true", "true"}}},
+        {"readOnVoice", "mods", "new_blood_read_on_voice", {{"false", "false"}, {"true", "true"}}},
         {"resolution", "video", "resolution_multiplier", {{"1", "1.0"}, {"2", "2.0"}, {"3", "3.0"}, {"4", "4.0"}, {"0", "0.0"}}},
         {"display", "video", "display_mode", {{"window", "\"windowed\""}, {"fullscreen", "\"borderless\""}}},
         {"showFps", "video", "show_fps", {{"false", "false"}, {"true", "true"}}},
@@ -404,23 +365,14 @@ bool SameValue(const std::string& a, const std::string& b) {
     return endA != a.c_str() && *endA == '\0' && endB != b.c_str() && *endB == '\0' && x == y;
 }
 
-// The option's key in Config.toml for the game that plays now, or nothing where it does not have it.
-std::string CurrentKey(const Option& option) {
-    const DiscKind* disc = DiscList::Load().Current();
-    const bool newBlood = disc && std::wstring(disc->id) == L"RK2P01";
-    return newBlood && option.newBloodKey ? option.newBloodKey : option.key;
-}
-
-// An option as in the original game, for every game that has it.
+// An option as in the original game.
 void SetOriginal(ConfigFile& config, const Option& option) {
-    for (const char* key : {option.key, option.newBloodKey}) {
-        if (key && *key) config.Set(option.section, key, option.values.front().second);
-    }
+    config.Set(option.section, option.key, option.values.front().second);
 }
 
 // The page's choice for an option, from its line in Config.toml.
 std::string PageChoice(const Option& option, const ConfigFile& config) {
-    const auto found = config.Get(option.section, CurrentKey(option));
+    const auto found = config.Get(option.section, option.key);
     if (found) {
         for (const auto& [page, toml] : option.values) {
             if (SameValue(*found, Unquoted(toml))) return page;
@@ -459,7 +411,7 @@ bool SetOption(const std::string& page, const std::string& value) {
     }
     for (const auto& option : Options()) {
         if (page != option.page) continue;
-        const std::string key = CurrentKey(option);
+        const std::string key = option.key;
         if (key.empty()) return false;
         for (const auto& [choice, toml] : option.values) {
             if (value != choice) continue;
@@ -839,7 +791,7 @@ void SendProgress(int stage, double fraction) {
     PostToPage(json.str());
 }
 
-// arguments: what goes after "play.ps1 -NoStart": -Disc "<image>", -Game <ID>, -Rebuild.
+// arguments: what goes after "play.ps1 -NoStart": -Disc "<image>" or -Rebuild.
 void StartPreparation(bool startGameAfter, const std::wstring& arguments) {
     if (g_prep.running) return;
     g_prep.running = true;
@@ -959,12 +911,6 @@ void CancelPreparation() {
     TerminateJobObject(g_prep.job, 1);
 }
 
-// "-Game <ID>" for the disc that plays, so play.ps1 builds that one.
-std::wstring CurrentDiscArgument() {
-    const DiscKind* current = DiscList::Load().Current();
-    return current ? std::wstring(L"-Game ") + current->id : std::wstring();
-}
-
 // Started by RecompLauncher (it sets RECOMPLAUNCHER=1 for what it starts; see docs/RECOMPLAUNCHER.md):
 // RecompLauncher takes the end of this program for the end of the game, and backs up the saves then.
 // So the launcher hides and stays until the game closes, instead of closing as soon as it starts.
@@ -974,9 +920,8 @@ bool StartedByRecompLauncher() {
 }
 
 void StartGame() {
-    const DiscKind* current = DiscList::Load().Current();
-    if (!current) return;
-    const fs::path exe = GameExe(*current);
+    if (!DiscList::Load().HasGame()) return;
+    const fs::path exe = GameExe();
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
     std::wstring command = L"\"" + exe.wstring() + L"\"";
@@ -1052,9 +997,9 @@ int PrepareWithoutWindow(const std::wstring& disc) {
     const ConsoleOutput out;
     std::error_code ignored;
     fs::remove(PreparedMark(), ignored);
-    const std::wstring arguments = disc.empty() ? CurrentDiscArgument() : L"-Disc \"" + disc + L"\"";
-    if (arguments.empty()) {
-        out.Line(L"wrong-input game Choose your disc image of Trauma Center: Second Opinion (USA or Europe) or New Blood (Europe).");
+    const std::wstring arguments = disc.empty() ? std::wstring() : L"-Disc \"" + disc + L"\"";
+    if (disc.empty() && !DiscList::Load().HasGame()) {
+        out.Line(L"wrong-input game Choose your disc image of Trauma Center: New Blood (Europe).");
         return 2;
     }
     out.Line(L"progress 0 Checking the game");
@@ -1124,8 +1069,12 @@ int PrepareWithoutWindow(const std::wstring& disc) {
     CloseHandle(job);
 
     if (exitCode == 0) {
-        const DiscKind* current = DiscList::Load().Current();
-        WriteText(PreparedMark(), (current ? Utf8(current->id) : std::string()) + "\r\n");
+        // Second Opinion's disc alone is kept for its operations, but there is no game to play yet.
+        if (!DiscList::Load().HasGame()) {
+            out.Line(L"wrong-input game Second Opinion's disc only adds its operations. Choose your disc image of Trauma Center: New Blood (Europe).");
+            return 2;
+        }
+        WriteText(PreparedMark(), Utf8(kNewBlood) + "\r\n");
         out.Line(alreadyBuilt ? L"progress 1 Already built" : L"progress 1 Ready to play");
         return 0;
     }
@@ -1142,9 +1091,8 @@ int PrepareWithoutWindow(const std::wstring& disc) {
 
 // The game's exit code, or -1 when no game is prepared yet (then the launcher's window opens).
 int PlayWithoutWindow() {
-    const DiscKind* current = DiscList::Load().Current();
-    if (!current || !IsBuilt(*current)) return -1;
-    const fs::path exe = GameExe(*current);
+    if (!DiscList::Load().HasGame() || !IsBuilt()) return -1;
+    const fs::path exe = GameExe();
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
     std::wstring command = L"\"" + exe.wstring() + L"\"";
@@ -1313,24 +1261,22 @@ void StartPairing() {
 
 const wchar_t* CurrentStatus() {
     if (g_prep.running) return L"preparing";
-    const DiscKind* current = DiscList::Load().Current();
-    return current && IsBuilt(*current) ? L"ready" : L"notPrepared";
+    return DiscList::Load().HasGame() && IsBuilt() ? L"ready" : L"notPrepared";
 }
 
 std::wstring StateJson() {
     const ConfigFile config = ConfigFile::Load();
     const DiscList discs = DiscList::Load();
-    const DiscKind* current = discs.Current();
     std::wostringstream json;
     json << L"{\"type\":\"state\",\"status\":\"" << CurrentStatus() << L"\",\"current\":"
-         << (current ? JsonString(current->id) : L"null") << L",\"discs\":{";
-    bool first = true;
-    for (const auto& disc : kDiscs) {
-        json << (first ? L"" : L",") << L"\"" << disc.id << L"\":";
-        first = false;
-        const auto found = discs.entries.find(disc.id);
+         << (discs.HasGame() ? JsonString(kNewBlood) : L"null") << L",\"discs\":{";
+    // "built" is what the page calls ready: the game compiled, or Second Opinion's operations in it.
+    const std::pair<const wchar_t*, bool> shown[] = {{kNewBlood, IsBuilt()}, {kSecondOpinion, HasSecondOpinion(discs)}};
+    for (const auto& [id, built] : shown) {
+        json << (id == kNewBlood ? L"" : L",") << L"\"" << id << L"\":";
+        const auto found = discs.entries.find(id);
         if (found == discs.entries.end()) { json << L"null"; continue; }
-        json << L"{\"path\":" << JsonString(found->second) << L",\"built\":" << (IsBuilt(disc) ? L"true" : L"false") << L"}";
+        json << L"{\"path\":" << JsonString(found->second) << L",\"built\":" << (built ? L"true" : L"false") << L"}";
     }
     const std::wstring version = Trim(Wide(ReadText(Root() / L"version.txt")));
     json << L"},\"version\":" << JsonString(version.empty() ? L"dev" : version);
@@ -1353,7 +1299,7 @@ bool IsDiscImage(const fs::path& path) {
 }
 
 // A disc image chosen (in the dialog or dropped): play.ps1 extracts it, finds which disc it is and
-// remembers it as the one that plays.
+// remembers it: New Blood's is built, Second Opinion's adds its operations.
 void PrepareDisc(const fs::path& image) {
     if (g_prep.running) return;
     StartPreparation(false, L"-Disc \"" + image.wstring() + L"\"");
@@ -1366,16 +1312,9 @@ void ChooseDisc() {
     dialog.lpstrFilter = L"Wii disc image (*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz)\0*.rvz;*.iso;*.wbfs;*.wia;*.ciso;*.gcz\0All files\0*.*\0";
     dialog.lpstrFile = file;
     dialog.nMaxFile = static_cast<DWORD>(std::size(file));
-    dialog.lpstrTitle = L"Trauma Center (RKDEEB, RKDP01, RK2P01)";
+    dialog.lpstrTitle = L"Trauma Center: New Blood (RK2P01), Second Opinion (RKDP01)";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&dialog)) PrepareDisc(file);
-}
-
-void SelectDisc(const std::wstring& id) {
-    DiscList list = DiscList::Load();
-    if (!FindDisc(id) || !list.entries.count(id)) return;
-    list.entries[L"current"] = id;
-    list.Save();
 }
 
 void OpenNewestLog() {
@@ -1479,16 +1418,13 @@ void OnPageMessage(const std::wstring& json) {
         PostToPage(StateJson());
     } else if (cmd == L"chooseDisc") {
         ChooseDisc();
-    } else if (cmd == L"selectDisc") {
-        SelectDisc(message[L"id"]);
-        PostToPage(StateJson());
     } else if (cmd == L"play" || cmd == L"prepare") {
         // A new version is downloading: the launcher closes soon, so nothing starts.
         if (g_updating) return;
-        if (!DiscList::Load().Current()) { ChooseDisc(); return; }
-        StartPreparation(cmd == L"play", CurrentDiscArgument());
+        if (!DiscList::Load().HasGame()) { ChooseDisc(); return; }
+        StartPreparation(cmd == L"play", L"");
     } else if (cmd == L"rebuild") {
-        if (!g_updating && DiscList::Load().Current()) StartPreparation(false, CurrentDiscArgument() + L" -Rebuild");
+        if (!g_updating && DiscList::Load().HasGame()) StartPreparation(false, L"-Rebuild");
     } else if (cmd == L"cancel") {
         CancelPreparation();
     } else if (cmd == L"setOption") {
@@ -1839,7 +1775,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     WriteFirstConfig();
     WriteFirstKeyboard();
-    ReadOldDisc();
 
     // RecompLauncher's setup step and Play (see PrepareWithoutWindow).
     int argumentCount = 0;
@@ -1875,7 +1810,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     windowClass.hbrBackground = CreateSolidBrush(RGB(0x2a, 0x2a, 0x2e));
-    windowClass.lpszClassName = L"TraumaCenterSecondOpinionLauncher";
+    windowClass.lpszClassName = L"TraumaCenterNewBloodLauncher";
     RegisterClassW(&windowClass);
 
     // The page is drawn at 960 x 600; the window is that size times the screen's scale, made smaller
@@ -1890,15 +1825,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                                work.left + (work.right - work.left - width) / 2, work.top + (work.bottom - work.top - height) / 2,
                                width, height, nullptr, nullptr, instance, nullptr);
 
-    // "Open the game directly": with the disc's game prepared and Shift not held, the window stays
+    // "Open the game directly": with the game prepared and Shift not held, the window stays
     // hidden while play.ps1 checks the game, and the game starts.
     const ConfigFile config = ConfigFile::Load();
-    const DiscKind* current = DiscList::Load().Current();
     const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    g_hidden = config.Get("launcher", "skip_launcher").value_or("false") == "true" && current && IsBuilt(*current) && !shiftHeld;
+    g_hidden = config.Get("launcher", "skip_launcher").value_or("false") == "true" && DiscList::Load().HasGame() && IsBuilt() && !shiftHeld;
     if (!g_hidden) ShowWindow(g_window, show);
     CreatePage();
-    if (g_hidden) StartPreparation(true, CurrentDiscArgument());
+    if (g_hidden) StartPreparation(true, L"");
     SetTimer(g_window, 1, 3000, nullptr);
 
     MSG message;

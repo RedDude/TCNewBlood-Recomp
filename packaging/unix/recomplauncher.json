@@ -1,0 +1,593 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "RodoLy/TraumaCenterSORecomp",
+  "name": "Trauma Center: Second Recompinion",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Trauma Center: Second Opinion disc image (.rvz, .iso, .wbfs, .wia, .ciso or .gcz): the USA release (RKDEEB) or the European one (RKDP01).",
+      "help": "The same file Dolphin plays; it is read as it is, with no need to convert it. Only the European disc has other languages (Spanish, French, German, Italian).",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "rvz",
+            "iso",
+            "wbfs",
+            "wia",
+            "ciso",
+            "gcz"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "RKDEEB",
+          "RKDP01"
+        ]
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "play.sh"
+    ],
+    "args": [
+      "--play"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "play.sh"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}"
+    ],
+    "label": "Building the game from your disc",
+    "done": [
+      "{install}/Game/prepared.txt"
+    ],
+    "keeps_copy": true
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        {
+          "path": "{install}/UserData/Config.toml"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "control_mode",
+      "label": "How you play",
+      "help": "The mouse is the Wii Remote's pointer. Mouse only plays like the DS stylus; a real Wii Remote plays alone, without the mouse or keys.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Mouse only",
+          "set": {
+            "controls/mode": "\"mouse\"",
+            "controller/wii_remotes": "false"
+          }
+        },
+        {
+          "label": "Mouse and keys",
+          "set": {
+            "controls/mode": "\"mouse_keys\"",
+            "controller/wii_remotes": "false"
+          }
+        },
+        {
+          "label": "Mouse and controller",
+          "set": {
+            "controls/mode": "\"mouse_controller\"",
+            "controller/wii_remotes": "false"
+          }
+        },
+        {
+          "label": "Real Wii Remote",
+          "set": {
+            "controller/wii_remotes": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "controls/mode": "\"mouse\"",
+        "controller/wii_remotes": "false"
+      }
+    },
+    {
+      "id": "wii_auto_pair",
+      "label": "Pair the Wii Remote by itself",
+      "help": "With no Wii Remote connected, the game looks for one: press 1 and 2 on it, or its red SYNC button. On a Mac, pair it in the system's Bluetooth settings instead.",
+      "group": "Wii Remote",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "controller/wii_auto_pair": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "controller/wii_auto_pair": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "controller/wii_auto_pair": "true"
+      },
+      "when": {
+        "controller/wii_remotes": "true"
+      }
+    },
+    {
+      "id": "wii_sensor_bar",
+      "label": "Sensor bar",
+      "help": "Where the sensor bar is: below or above the screen.",
+      "group": "Wii Remote",
+      "choices": [
+        {
+          "label": "Below",
+          "set": {
+            "controller/wii_sensor_bar": "\"below\""
+          }
+        },
+        {
+          "label": "Above",
+          "set": {
+            "controller/wii_sensor_bar": "\"above\""
+          }
+        }
+      ],
+      "defaults": {
+        "controller/wii_sensor_bar": "\"below\""
+      },
+      "when": {
+        "controller/wii_remotes": "true"
+      }
+    },
+    {
+      "id": "wii_ir_sensitivity",
+      "label": "Pointer sensitivity",
+      "help": "The Wii's own sensitivity setting, 1 to 5. 3 is the console's default.",
+      "group": "Wii Remote",
+      "choices": [
+        {
+          "label": "1",
+          "set": {
+            "controller/wii_ir_sensitivity": "1"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "controller/wii_ir_sensitivity": "2"
+          }
+        },
+        {
+          "label": "3",
+          "set": {
+            "controller/wii_ir_sensitivity": "3"
+          }
+        },
+        {
+          "label": "4",
+          "set": {
+            "controller/wii_ir_sensitivity": "4"
+          }
+        },
+        {
+          "label": "5",
+          "set": {
+            "controller/wii_ir_sensitivity": "5"
+          }
+        }
+      ],
+      "defaults": {
+        "controller/wii_ir_sensitivity": "3"
+      },
+      "when": {
+        "controller/wii_remotes": "true"
+      }
+    },
+    {
+      "id": "pause_when_unfocused",
+      "label": "Pause in the background",
+      "help": "The game pauses while its window is not in front.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "controls/pause_when_unfocused": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "controls/pause_when_unfocused": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "controls/pause_when_unfocused": "false"
+      }
+    },
+    {
+      "id": "hold_to_fast_forward",
+      "label": "Fast-forward with Tab",
+      "help": "Hold Tab to run the game faster, in the story and the menus.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "speed/hold_to_fast_forward": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "speed/hold_to_fast_forward": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "speed/hold_to_fast_forward": "false"
+      }
+    },
+    {
+      "id": "skip_start_screens",
+      "label": "Skip warning, strap and logo",
+      "help": "The health warning, the strap reminder and the logos go by at once.",
+      "group": "Start-up",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mods/trauma_center_skip_start_screens": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mods/trauma_center_skip_start_screens": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/trauma_center_skip_start_screens": "false"
+      }
+    },
+    {
+      "id": "skip_seen_opening",
+      "label": "Skip the opening once seen",
+      "help": "The opening movie is skipped after it has been seen once.",
+      "group": "Start-up",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mods/trauma_center_skip_seen_opening": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mods/trauma_center_skip_seen_opening": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/trauma_center_skip_seen_opening": "false"
+      }
+    },
+    {
+      "id": "skip_story_first_time",
+      "label": "Ask to skip the story always",
+      "help": "Starting a new episode, the game asks whether to jump straight to the operation briefing, as it already does for an episode played before.",
+      "group": "Story",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mods/trauma_center_skip_story_first_time": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mods/trauma_center_skip_story_first_time": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/trauma_center_skip_story_first_time": "false"
+      }
+    },
+    {
+      "id": "hold_to_skip_text",
+      "label": "Skip text",
+      "help": "The game's own fast text, on the key or button of the Wii Remote's - (Left Ctrl or RB to begin with). Hold: while it is held over the text, each box shows whole and goes on to the next by itself, and it stops when you let go. Toggle: each press turns it on or off and it stays that way; A and B no longer turn it off, so clicks in an operation keep it. It never goes on by itself in an operation or at one of the game's questions. The key or button is changed in the controls.",
+      "group": "Story",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mods/trauma_center_hold_to_skip_text": "false",
+            "mods/trauma_center_toggle_fast_text": "false"
+          }
+        },
+        {
+          "label": "Hold",
+          "set": {
+            "mods/trauma_center_hold_to_skip_text": "true",
+            "mods/trauma_center_toggle_fast_text": "false"
+          }
+        },
+        {
+          "label": "Toggle",
+          "set": {
+            "mods/trauma_center_hold_to_skip_text": "true",
+            "mods/trauma_center_toggle_fast_text": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/trauma_center_hold_to_skip_text": "false",
+        "mods/trauma_center_toggle_fast_text": "false"
+      }
+    },
+    {
+      "id": "hold_click_to_read_on",
+      "label": "Read without clicking",
+      "help": "With the click held over the story's text, each line comes out at the game's normal speed, waits a moment once it is all there and goes on to the next by itself, until you let go. A short click works as always. It never clicks by itself in an operation or on one of the game's questions.",
+      "group": "Story",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mods/trauma_center_hold_click_to_read_on": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mods/trauma_center_hold_click_to_read_on": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mods/trauma_center_hold_click_to_read_on": "false"
+      }
+    },
+    {
+      "id": "widescreen",
+      "label": "Wide operations",
+      "help": "The operations fill a wide screen, ultrawide ones too, showing more at the sides. Off is the console's 4:3.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/widescreen": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/widescreen": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video/widescreen": "false"
+      }
+    },
+    {
+      "id": "drawn_scenes",
+      "label": "Drawn scenes",
+      "help": "The story and the menus: 4:3 with bars like the game, or zoomed or stretched to the screen, which cuts or bends the drawings.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Original (4:3)",
+          "set": {
+            "video/drawn_scenes": "\"bars\""
+          }
+        },
+        {
+          "label": "Zoom",
+          "set": {
+            "video/drawn_scenes": "\"zoom\""
+          }
+        },
+        {
+          "label": "Stretch",
+          "set": {
+            "video/drawn_scenes": "\"stretch\""
+          }
+        }
+      ],
+      "defaults": {
+        "video/drawn_scenes": "\"bars\""
+      }
+    },
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "help": "What the game draws at. ×1 is the console's own; Window follows the window's size.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "×1",
+          "set": {
+            "video/resolution_multiplier": "1.0"
+          }
+        },
+        {
+          "label": "×2",
+          "set": {
+            "video/resolution_multiplier": "2.0"
+          }
+        },
+        {
+          "label": "×3",
+          "set": {
+            "video/resolution_multiplier": "3.0"
+          }
+        },
+        {
+          "label": "×4",
+          "set": {
+            "video/resolution_multiplier": "4.0"
+          }
+        },
+        {
+          "label": "Window",
+          "set": {
+            "video/resolution_multiplier": "0.0"
+          }
+        }
+      ],
+      "defaults": {
+        "video/resolution_multiplier": "1.0"
+      }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display",
+      "help": "In a window, or full screen.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Window",
+          "set": {
+            "video/display_mode": "\"windowed\""
+          }
+        },
+        {
+          "label": "Full screen",
+          "set": {
+            "video/display_mode": "\"borderless\""
+          }
+        }
+      ],
+      "defaults": {
+        "video/display_mode": "\"windowed\""
+      }
+    },
+    {
+      "id": "show_fps",
+      "label": "Frames per second",
+      "help": "Shows how many frames per second the game draws.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "video/show_fps": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "video/show_fps": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "video/show_fps": "false"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Game language",
+      "help": "Only the European disc has other languages; the USA disc is always in English.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "console/language": "\"english\""
+          }
+        },
+        {
+          "label": "Español",
+          "set": {
+            "console/language": "\"spanish\""
+          }
+        },
+        {
+          "label": "Français",
+          "set": {
+            "console/language": "\"french\""
+          }
+        },
+        {
+          "label": "Deutsch",
+          "set": {
+            "console/language": "\"german\""
+          }
+        },
+        {
+          "label": "Italiano",
+          "set": {
+            "console/language": "\"italian\""
+          }
+        }
+      ],
+      "defaults": {
+        "console/language": "\"english\""
+      }
+    }
+  ],
+  "saves": [
+    "{install}/UserData/NAND/title/00010000/524b4445/data",
+    "{install}/UserData/NAND/title/00010000/524b4450/data"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{install}/Game"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/UserData/Logs"
+      }
+    ],
+    "saves": [
+      {
+        "path": "{install}/UserData/NAND/title/00010000/524b4445/data"
+      },
+      {
+        "path": "{install}/UserData/NAND/title/00010000/524b4450/data"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "open_logs",
+      "label": "Open the logs",
+      "help": "The game's logs, to send with a report.",
+      "open": "logs"
+    }
+  ],
+  "system": {
+    "linux": {
+      "glibc": "2.35"
+    },
+    "macos": {
+      "version": "12"
+    }
+  }
+}

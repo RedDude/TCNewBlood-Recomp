@@ -7,8 +7,8 @@
 **En pruebas.** Las 47 cirugías de los capítulos 1 a 8 de *Second Opinion* se pueden jugar dentro de
 *New Blood*, con uno o dos jugadores en la misma PC.
 
-1. Hace falta el disco europeo de Second Opinion (`RKDP01`) en el launcher, además del de New Blood. El de
-   EE. UU. todavía no sirve.
+1. Hace falta el disco europeo de Second Opinion (`RKDP01`) en el launcher (*Discos*), además del de New
+   Blood. Solo se extrae: el paquete no compila Second Opinion como juego aparte. El de EE. UU. todavía no sirve.
 2. En la pantalla de episodios (Episode Select), pulsa el botón **NB** que está debajo de Mode. Pasa a **SO** y
    la lista muestra las cirugías de Second Opinion.
 3. Elige el modo y la cirugía. Otra pulsación en el botón vuelve a la lista de New Blood.
@@ -26,7 +26,8 @@ También están en F10 > Mods > Quick start, con **SO** delante del nombre.
 ### Cómo funciona (`patches/wiicompiled/new-blood-second-opinion.patch`)
 
 No se convierte ni se copia ningún archivo: `new_blood_second_opinion.cpp` los lee del disco del jugador
-mientras se juega una cirugía. Lo busca en la carpeta `RKDP01/DATA`, junto a la del disco de New Blood, o en:
+mientras se juega una cirugía. Lo busca en la carpeta `RKDP01/DATA`, junto a la del disco de New Blood, o en la que
+`play.ps1` escribe aquí:
 
 ```toml
 [paths]
@@ -55,8 +56,9 @@ con el juego original.
 **Being tested.** The 47 operations in chapters 1 to 8 of *Second Opinion* can be played inside *New Blood*,
 by one or two players at the same PC.
 
-1. You need Second Opinion's European disc (`RKDP01`) in the launcher, as well as New Blood's. The USA disc
-   does not work yet.
+1. You need Second Opinion's European disc (`RKDP01`) in the launcher (*Discs*), as well as New Blood's.
+   It is only extracted: the package does not build Second Opinion as a game of its own. The USA disc does not
+   work yet.
 2. On the Episode Select screen, press the **NB** button below Mode. It changes to **SO** and the list shows
    Second Opinion's operations.
 3. Choose the mode and the operation. Pressing the button again goes back to New Blood's list.
@@ -75,7 +77,8 @@ They are also in F10 > Mods > Quick start, with **SO** before the name.
 ### How it works (`patches/wiicompiled/new-blood-second-opinion.patch`)
 
 No file is converted or copied: `new_blood_second_opinion.cpp` reads them from the player's disc while an
-operation is played. It looks in the `RKDP01/DATA` folder next to New Blood's disc, or in:
+operation is played. It looks in the `RKDP01/DATA` folder next to New Blood's disc, or in the one
+`play.ps1` writes here:
 
 ```toml
 [paths]

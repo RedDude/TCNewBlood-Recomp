@@ -1,13 +1,13 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "repo": "RodoLy/TraumaCenterSORecomp",
-  "name": "Trauma Center: Second Recompinion",
+  "repo": "RedDude/TCNewBlood-Recomp",
+  "name": "Trauma Center: New Blood",
   "inputs": [
     {
       "id": "game",
-      "label": "Your Trauma Center: Second Opinion disc image (.rvz, .iso, .wbfs, .wia, .ciso or .gcz): the USA release (RKDEEB) or the European one (RKDP01).",
-      "help": "The same file Dolphin plays; it is read as it is, with no need to convert it. Only the European disc has other languages (Spanish, French, German, Italian).",
+      "label": "Your Trauma Center: New Blood disc image (.rvz, .iso, .wbfs, .wia, .ciso or .gcz): the European release (RK2P01).",
+      "help": "The same file Dolphin plays; it is read as it is, with no need to convert it. Second Opinion's disc, for its operations, is added in the port's own launcher.",
       "formats": [
         {
           "type": "file",
@@ -23,16 +23,14 @@
       ],
       "check": {
         "ids": [
-          "RKDEEB",
-          "RKDP01"
+          "RK2P01"
         ]
       }
     }
   ],
   "start": {
     "program": [
-      "Launcher.exe",
-      "play.sh"
+      "Launcher.exe"
     ],
     "args": [
       "--play"
@@ -40,8 +38,7 @@
   },
   "prepare": {
     "program": [
-      "Launcher.exe",
-      "play.sh"
+      "Launcher.exe"
     ],
     "args": [
       "--prepare",
@@ -248,48 +245,48 @@
     },
     {
       "id": "skip_start_screens",
-      "label": "Skip warning, strap and logo",
+      "label": "Skip warning, strap and logos",
       "help": "The health warning, the strap reminder and the logos go by at once.",
       "group": "Start-up",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "mods/trauma_center_skip_start_screens": "false"
+            "mods/new_blood_skip_startup_screens": "false"
           }
         },
         {
           "label": "On",
           "set": {
-            "mods/trauma_center_skip_start_screens": "true"
+            "mods/new_blood_skip_startup_screens": "true"
           }
         }
       ],
       "defaults": {
-        "mods/trauma_center_skip_start_screens": "false"
+        "mods/new_blood_skip_startup_screens": "false"
       }
     },
     {
-      "id": "skip_seen_opening",
-      "label": "Skip the opening once seen",
-      "help": "The opening movie is skipped after it has been seen once.",
+      "id": "skip_opening",
+      "label": "Skip the opening movie",
+      "help": "The title comes up right after the logos. Waiting at the title still plays the movie.",
       "group": "Start-up",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "mods/trauma_center_skip_seen_opening": "false"
+            "mods/new_blood_skip_opening": "false"
           }
         },
         {
           "label": "On",
           "set": {
-            "mods/trauma_center_skip_seen_opening": "true"
+            "mods/new_blood_skip_opening": "true"
           }
         }
       ],
       "defaults": {
-        "mods/trauma_center_skip_seen_opening": "false"
+        "mods/new_blood_skip_opening": "false"
       }
     },
     {
@@ -301,126 +298,87 @@
         {
           "label": "Off",
           "set": {
-            "mods/trauma_center_skip_story_first_time": "false"
+            "mods/new_blood_skip_story_first_time": "false"
           }
         },
         {
           "label": "On",
           "set": {
-            "mods/trauma_center_skip_story_first_time": "true"
+            "mods/new_blood_skip_story_first_time": "true"
           }
         }
       ],
       "defaults": {
-        "mods/trauma_center_skip_story_first_time": "false"
+        "mods/new_blood_skip_story_first_time": "false"
       }
     },
     {
       "id": "hold_to_skip_text",
       "label": "Skip text",
-      "help": "The game's own fast text, on the key or button of the Wii Remote's - (Left Ctrl or RB to begin with). Hold: while it is held over the text, each box shows whole and goes on to the next by itself, and it stops when you let go. Toggle: each press turns it on or off and it stays that way; A and B no longer turn it off, so clicks in an operation keep it. It never goes on by itself in an operation or at one of the game's questions. The key or button is changed in the controls.",
+      "help": "The game's own fast text lasts while the Wii Remote's - key or button is held, and stops when you let go.",
       "group": "Story",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "mods/trauma_center_hold_to_skip_text": "false",
-            "mods/trauma_center_toggle_fast_text": "false"
+            "mods/new_blood_hold_to_skip_text": "false"
           }
         },
         {
-          "label": "Hold",
+          "label": "On",
           "set": {
-            "mods/trauma_center_hold_to_skip_text": "true",
-            "mods/trauma_center_toggle_fast_text": "false"
-          }
-        },
-        {
-          "label": "Toggle",
-          "set": {
-            "mods/trauma_center_hold_to_skip_text": "true",
-            "mods/trauma_center_toggle_fast_text": "true"
+            "mods/new_blood_hold_to_skip_text": "true"
           }
         }
       ],
       "defaults": {
-        "mods/trauma_center_hold_to_skip_text": "false",
-        "mods/trauma_center_toggle_fast_text": "false"
+        "mods/new_blood_hold_to_skip_text": "false"
       }
     },
     {
       "id": "hold_click_to_read_on",
-      "label": "Read without clicking",
-      "help": "With the click held over the story's text, each line comes out at the game's normal speed, waits a moment once it is all there and goes on to the next by itself, until you let go. A short click works as always. It never clicks by itself in an operation or on one of the game's questions.",
+      "label": "Hold the click to read on",
+      "help": "With the click held over the story's text, each line waits a moment and goes on to the next, until you let go.",
       "group": "Story",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "mods/trauma_center_hold_click_to_read_on": "false"
+            "mods/new_blood_read_on": "false"
           }
         },
         {
           "label": "On",
           "set": {
-            "mods/trauma_center_hold_click_to_read_on": "true"
+            "mods/new_blood_read_on": "true"
           }
         }
       ],
       "defaults": {
-        "mods/trauma_center_hold_click_to_read_on": "false"
+        "mods/new_blood_read_on": "false"
       }
     },
     {
-      "id": "widescreen",
-      "label": "Wide operations",
-      "help": "The operations fill a wide screen, ultrawide ones too, showing more at the sides. Off is the console's 4:3.",
-      "group": "Picture",
+      "id": "read_on_voice",
+      "label": "Go on when the voice ends",
+      "help": "In the story, the next line comes as soon as the voice finishes this one. A line without a voice waits long enough to be read.",
+      "group": "Story",
       "choices": [
         {
           "label": "Off",
           "set": {
-            "video/widescreen": "false"
+            "mods/new_blood_read_on_voice": "false"
           }
         },
         {
           "label": "On",
           "set": {
-            "video/widescreen": "true"
+            "mods/new_blood_read_on_voice": "true"
           }
         }
       ],
       "defaults": {
-        "video/widescreen": "false"
-      }
-    },
-    {
-      "id": "drawn_scenes",
-      "label": "Drawn scenes",
-      "help": "The story and the menus: 4:3 with bars like the game, or zoomed or stretched to the screen, which cuts or bends the drawings.",
-      "group": "Picture",
-      "choices": [
-        {
-          "label": "Original (4:3)",
-          "set": {
-            "video/drawn_scenes": "\"bars\""
-          }
-        },
-        {
-          "label": "Zoom",
-          "set": {
-            "video/drawn_scenes": "\"zoom\""
-          }
-        },
-        {
-          "label": "Stretch",
-          "set": {
-            "video/drawn_scenes": "\"stretch\""
-          }
-        }
-      ],
-      "defaults": {
-        "video/drawn_scenes": "\"bars\""
+        "mods/new_blood_read_on_voice": "false"
       }
     },
     {
@@ -553,8 +511,7 @@
     }
   ],
   "saves": [
-    "{install}/UserData/NAND/title/00010000/524b4445/data",
-    "{install}/UserData/NAND/title/00010000/524b4450/data"
+    "{install}/UserData/NAND/title/00010000/524b3250/data"
   ],
   "folders": {
     "game": [
@@ -569,10 +526,7 @@
     ],
     "saves": [
       {
-        "path": "{install}/UserData/NAND/title/00010000/524b4445/data"
-      },
-      {
-        "path": "{install}/UserData/NAND/title/00010000/524b4450/data"
+        "path": "{install}/UserData/NAND/title/00010000/524b3250/data"
       }
     ]
   },
@@ -587,12 +541,6 @@
   "system": {
     "windows": {
       "version": "10"
-    },
-    "linux": {
-      "glibc": "2.35"
-    },
-    "macos": {
-      "version": "12"
     }
   }
 }
