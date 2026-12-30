@@ -1,0 +1,152 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index e075962..100b58b 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -25,6 +25,9 @@
+ //   - What is put in a patient is drawn at Second Opinion's size: New Blood has the same table, a row for each
+ //     model, but nearly everything in it is half as big. With its own, Triti's triangles did not touch.
+ //   - An aneurysm grows, bursts and hurts as in Second Opinion: New Blood's burst takes three times the vitals.
++//   - The magnifying tool brings the view close with A, as 2-1 waits for; the Healing Touch can be used five
++//     times in its lesson, 2-3; a pool of blood tied to a wound drains (1-5); and the ultrasound finds what
++//     hides from it (the clots of 2-1, the fragments of 7-1 and more). Each is explained where it is done.
+ // When it ends, the table goes back to how it was, and so does the progress: the score belongs to an
+ // operation this game does not have.
+ //
+@@ -377,6 +380,7 @@ struct Kept {
+ struct Playing {
+     int chapter = 0; // 0: none
+     int episode = 0;
++    bool close = false; // the magnifying tool has brought the view close
+     std::vector<Kept> kept; // what goes back when it ends
+ };
+ Playing s_playing; // game thread only
+@@ -859,7 +863,7 @@ bool Begin(int chapter, int episode) {
+         RT_LOG(RT_TAG_MOD) << "Second Opinion: " << chapter << "-" << episode << " could not be read" << std::endl;
+         return false;
+     }
+-    s_playing = {chapter, episode, {}};
++    s_playing = {chapter, episode, false, {}};
+     Keep(entry, 8);
+     Keep(kRoomForEpisodes, kRoomForEpisodesSize);
+     Keep(kRoomForRecord, kRoomForRecordSize);
+@@ -1262,8 +1266,120 @@ void AfterInflammation() {
+     }
+ }
+ 
++bool IsPlaying() { return s_playing.chapter != 0; }
++
++// The Healing Touch can be used once in an operation, but for its lesson, which asks for five: the game knows
++// it by its number, 2-3 in Second Opinion and 10-4 here. While the star is looked at, 2-3 is 10-4.
++bool IsStarLesson() { return s_playing.chapter == 2 && s_playing.episode == 3; }
++
++// Second Opinion's magnifying tool: A brings the view close and A again takes it back, and the operation is
++// told (events 0x28, 0x29 and 0x2A). New Blood's moves the view with B and tells nothing, so 2-1, whose script
++// waits for the first zoom before anything appears, never went on. The close view is one of the operation's own
++// in 2-1, which has no way back, and in 3-6.
++void Magnify(CpuContext* ctx, uint32_t player) {
++    constexpr uint32_t kPlayers = 0x8051E6B8u, kPlayerSize = 0x11E0u, kLocks = 4, kTool = 0xA4u;
++    constexpr uint32_t kMagnification = 9, kA = 4;
++    constexpr uint32_t kPressed = 0x8016840Cu, kViewStill = 0x8011EE7Cu, kView = 0x80125F58u;
++    constexpr uint32_t kGoTo = 0x8011EA60u, kGoBack = 0x8011E948u, kTell = 0x8011FA88u;
++    constexpr uint32_t kWideView = 1, kCloseView = 6;
++    constexpr uint32_t kZoom = 0x10028000u, kZoomIn = 0x10029000u, kZoomOut = 0x1002A000u;
++    constexpr uint32_t kScene = 0x80518B78u, kDepth = 0x2Cu;  // the camera in use, and how far a view is
++    constexpr double kSpeed = 10.0;
++    const uint32_t tools = kPlayers + player * kPlayerSize;
++    if (s_playing.chapter == 0 || Memory::Read32(tools + kTool) != kMagnification ||
++        Memory::Read32(tools + kLocks + kMagnification * 4) != 0) {
++        return;
++    }
++    const auto call = [ctx](uint32_t function, uint32_t first, uint32_t second = 0) {
++        ctx->gpr[3] = first;
++        ctx->gpr[4] = second;
++        InvokeIndirectCpu(function, ctx);
++        return ctx->gpr[3];
++    };
++    if (call(kPressed, player, kA) == 0 || call(kViewStill, 0) == 0) {
++        return;
++    }
++    const bool vessel = s_playing.chapter == 2 && s_playing.episode == 1;
++    const bool views = vessel || (s_playing.chapter == 3 && s_playing.episode == 6);
++    if (views) {  // where the view is, not what was done: an operation tried again starts from far
++        const auto depth = [](uint32_t camera) { return std::bit_cast<float>(Memory::Read32(camera + kDepth)); };
++        const float now = depth(kScene), fromFar = depth(call(kView, kWideView)), fromNear = depth(call(kView, kCloseView));
++        s_playing.close = std::abs(now - fromNear) < std::abs(now - fromFar);
++    }
++    if (!s_playing.close || !vessel) {
++        s_playing.close = !s_playing.close;
++        if (views) {
++            const uint32_t view = call(kView, s_playing.close ? kCloseView : kWideView);
++            ctx->fpr[1].d = kSpeed;
++            call(s_playing.close ? kGoTo : kGoBack, view);
++        }
++        call(kTell, s_playing.close ? kZoomIn : kZoomOut);
++    }
++    call(kTell, kZoom);
++}
++
++// A pool of blood (0x23). In Second Opinion's scripts its first value is the type of the wound it belongs to
++// (1-5: the polyps, 0x22); here that is the third, and the first one of the 7 rows with how much blood there
++// is and how fast it drains. Read as a row, a type falls outside of them and the pool never drains.
++void BeforeBloodPool(uint32_t task) {
++    constexpr uint32_t kTaskWound = 0x14, kRow = 0x40, kOwner = 0x48;
++    constexpr float kRows = 7.0f;
++    if (s_playing.chapter == 0) {
++        return;
++    }
++    const uint32_t wound = Memory::Read32(task + kTaskWound);
++    const uint32_t first = Memory::Read32(wound + kRow);
++    if (std::bit_cast<float>(first) >= kRows) {
++        Memory::Write32(wound + kOwner, first);
++        Memory::Write32(wound + kRow, 0);
++    }
++}
++
+ } // namespace NewBloodSecondOpinion
+ 
++extern "C" void NewBloodHealingTouch(CpuContext* ctx) {
++    constexpr uint32_t kManager = 0x806030A0u, kChapter = 0x48u, kEpisode = 0x4Cu;
++    const uint32_t manager = NewBloodSecondOpinion::IsStarLesson() ? Memory::Read32(kManager) : 0;
++    if (manager == 0) {
++        GuestFunctions::BaseTranslation(0x801A1044u)(ctx);
++        return;
++    }
++    const uint32_t chapter = Memory::Read32(manager + kChapter), episode = Memory::Read32(manager + kEpisode);
++    Memory::Write32(manager + kChapter, 10);
++    Memory::Write32(manager + kEpisode, 4);
++    GuestFunctions::BaseTranslation(0x801A1044u)(ctx);
++    Memory::Write32(manager + kChapter, chapter);
++    Memory::Write32(manager + kEpisode, episode);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801A1044, NewBloodHealingTouch);
++
++// What hides until the ultrasound finds it (2-1's clots). In Second Opinion the pulse leaves how strong it was
++// there, and they come out from 0.95 on. Here it only says that it got them (1), and what New Blood did not
++// use anymore still waits for the strength, 0 for good.
++extern "C" void NewBloodUltrasound(CpuContext* ctx) {
++    constexpr uint32_t kFound = 1, kStrength = 8;
++    const uint32_t hidden = ctx->gpr[3];
++    GuestFunctions::BaseTranslation(0x80130424u)(ctx);
++    if (NewBloodSecondOpinion::IsPlaying() && ctx->gpr[3] == kFound) {
++        Memory::Write32(hidden + kStrength, std::bit_cast<uint32_t>(1.0f));
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 80130424, NewBloodUltrasound);
++
++extern "C" void NewBloodMagnification(CpuContext* ctx) {
++    const uint32_t player = ctx->gpr[3];
++    NewBloodSecondOpinion::Magnify(ctx, player);
++    ctx->gpr[3] = player;
++    GuestFunctions::BaseTranslation(0x801A2C80u)(ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801A2C80, NewBloodMagnification);
++
++extern "C" void NewBloodBloodPool(CpuContext* ctx) {
++    NewBloodSecondOpinion::BeforeBloodPool(ctx->gpr[3]);
++    GuestFunctions::BaseTranslation(0x800315F0u)(ctx);
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 800315F0, NewBloodBloodPool);
++
+ extern "C" void NewBloodInflammation(CpuContext* ctx) {
+     GuestFunctions::BaseTranslation(0x80098E28u)(ctx);
+     NewBloodSecondOpinion::AfterInflammation();

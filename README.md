@@ -18,7 +18,7 @@ code is translated to C++ and compiled for your computer, with no emulator, on t
 
 > **Early test build.** New Blood starts, reaches the title screen and goes into its story and
 > operations on Windows. Not every operation has been played through, so expect rough edges; reports
-> with the newest log are welcome. There is no release to download yet (see [How to play](#how-to-play)).
+> with the newest log are welcome. Where to get it is in [How to play](#how-to-play).
 
 **This repository contains no game data.** You need your own disc: the European (and Australian)
 *Trauma Center: New Blood*, ID `RK2P01`, with the game in English, French, German, Spanish and
@@ -31,7 +31,7 @@ from your disc.
 - **Play with the mouse**: the mouse is the Wii Remote's pointer. Mouse only, mouse and keys, or
   mouse and a controller.
 - **Two players**: the mouse and keyboard are the first player's; the second joins with a game
-  controller.
+  controller. Each has their own buttons, changed in the launcher (*Controls* > *PLAYER 1* or *PLAYER 2*).
 - **Co-op online** (being tested): each at their own PC, with the game's own menus. See
   [how to play online](#co-op-online).
 - **A real Wii Remote** works too, paired from the launcher.
@@ -43,8 +43,8 @@ from your disc.
 - **Second Opinion's operations**, alone or in co-op (being tested): with its disc in the launcher too,
   a button on the episode screen shows them. They work online as well. See [the details](docs/SECOND_OPINION_IN_NEW_BLOOD.md#english).
 - **Comfort options**, all off at first: skip the start-up screens and the opening movie, offer to
-  skip the story the first time too, skip text (held or toggled), go from the briefing straight to the
-  operation with the last surgeon you chose, hold the click to read on, or go on by itself when the
+  skip the story the first time too, skip text (held or toggled), go straight to the operation, without
+  its story or briefing, with the last surgeon you chose (the **SKIP** button on the episode screen), hold the click to read on, or go on by itself when the
   voice ends.
 - **A launcher** to choose the disc, prepare the game and change its options, controls and mods.
 
@@ -85,8 +85,8 @@ menu ([launcher/README.md](launcher/README.md)).
 What you need: Windows 10 or 11, your disc as an image (`.rvz`, `.iso`, `.wbfs`, `.wia`, `.ciso`
 or `.gcz`) or as a folder extracted by Dolphin, and about 6 GB free.
 
-1. Get a package. Until there is a release, it is built by this repository's GitHub workflows,
-   *Windows x64 package* or *Windows ARM64 package* (run from the Actions tab; in your own copy if you cannot run them here).
+1. Download the package from the [releases page](https://github.com/RedDude/TCNewBlood-Recomp/releases). If there is none for your
+   PC there, this repository's GitHub workflows build it: *Windows x64 package* or *Windows ARM64 package* (run from the Actions tab; in your own copy if you cannot run them here).
 2. Unzip it to a short folder, like `C:\TCNB`, not one that OneDrive keeps in sync.
 3. Open `play.cmd`, choose your disc, wait for the first preparation (several minutes) and press
    *Play*. The first launch also compiles shaders for a moment.
@@ -120,7 +120,10 @@ Good to know:
   there is no rollback.
 - **F10 > Online**, inside the game, does the same and also lets player 1 pick the operation, difficulty,
   surgeon and delay from a list.
-- Real Wii Remotes, fast-forward and mods are off online.
+- **A real Wii Remote** plays online too, on either PC or on both: choose *WII REMOTE* in the launcher and pair it
+  there before opening *Online*. If it is off when the game starts, press a button on it; while it is off, the
+  mouse plays. Not tried with a real remote yet, only with a simulated one.
+- Fast-forward and mods are off online.
 
 The details are in [docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md#english).
 
@@ -132,7 +135,7 @@ operations of its chapters 1 to 8 can be played inside New Blood:
 1. Add the disc in the launcher (*Discs*), as well as New Blood's. It is only extracted.
 2. On the Episode Select screen, press the **NB** button below *Mode*. It changes to **SO** and the list shows
    Second Opinion's operations, all open. Press it again to go back.
-3. Choose the mode and the operation, alone or in co-op. They have no score, and start without their story.
+3. Choose the mode and the operation, alone or in co-op. They have their story and briefing, and the list keeps your rank.
 
 Online, both players need the same Second Opinion disc. If one does not have it, or has the other region's,
 the button is grey and does nothing. More in
@@ -189,8 +192,8 @@ de [WiiCompiled](https://github.com/patchzyy/wiicompiled). Nació del
 
 > **Versión de prueba temprana.** New Blood arranca, llega a la pantalla de título y entra a su
 > historia y sus operaciones en Windows. No se han jugado todas las operaciones, así que puede tener
-> detalles; los reportes con el registro más nuevo son bienvenidos. Todavía no hay un release para
-> descargar (ver [Cómo jugar](#cómo-jugar)).
+> detalles; los reportes con el registro más nuevo son bienvenidos. Dónde
+> conseguirlo está en [Cómo jugar](#cómo-jugar).
 
 **Este repositorio no contiene datos del juego.** Necesitas tu propio disco: *Trauma Center: New
 Blood* europeo (y de Australia), ID `RK2P01`, con el juego en inglés, francés, alemán, español e
@@ -203,6 +206,7 @@ computadora a partir de tu disco.
 - **Se juega con el mouse**: el mouse es el puntero del Wii Remote. Solo mouse, mouse y teclas, o
   mouse y control.
 - **Dos jugadores**: el mouse y el teclado son del primero; el segundo entra con un control.
+  Cada uno tiene sus propios botones, que se cambian en el launcher (*Controles* > *JUGADOR 1* o *JUGADOR 2*).
 - **Cooperativo en línea** (en pruebas): cada uno en su PC, con los menús del propio juego. Ver
   [cómo jugar en línea](#cooperativo-en-línea).
 - **Un Wii Remote real** también sirve, emparejado desde el launcher.
@@ -215,7 +219,8 @@ computadora a partir de tu disco.
   launcher, un botón en la pantalla de episodios las muestra. También se juegan en línea. Ver [los detalles](docs/SECOND_OPINION_IN_NEW_BLOOD.md#español).
 - **Opciones de comodidad**, todas apagadas al principio: saltar las pantallas del inicio y la
   película de apertura, ofrecer saltar la historia también la primera vez, saltar texto (mantener o
-  tocar), pasar de la explicación directo a la operación con el último cirujano elegido, mantener el
+  tocar), ir directo a la operación, sin historia ni explicación, con el último cirujano elegido (el botón **SKIP** de la
+  pantalla de episodios), mantener el
   clic para leer, o avanzar solo cuando termina la voz.
 - **Un launcher** para elegir el disco, preparar el juego y cambiar sus opciones, controles y mods.
 
@@ -258,8 +263,8 @@ disco, lo traduce y lo compila) y juegas. Todo lo que ajusta también está en e
 Qué necesitas: Windows 10 u 11, tu disco como imagen (`.rvz`, `.iso`, `.wbfs`, `.wia`, `.ciso` o
 `.gcz`) o como carpeta extraída con Dolphin, y unos 6 GB libres.
 
-1. Consigue un paquete. Mientras no haya un release, lo compilan los workflows de GitHub de este
-   repositorio, *Windows x64 package* o *Windows ARM64 package* (se corren desde la pestaña Actions;
+1. Descarga el paquete de la [página de releases](https://github.com/RedDude/TCNewBlood-Recomp/releases). Si ahí no hay uno para
+   tu PC, lo compilan los workflows de GitHub de este repositorio: *Windows x64 package* o *Windows ARM64 package* (se corren desde la pestaña Actions;
    en tu propia copia si aquí no puedes).
 2. Descomprímelo en una carpeta corta, como `C:\TCNB`, que no sea una que OneDrive sincroniza.
 3. Abre `play.cmd`, elige tu disco, espera la primera preparación (varios minutos) y presiona
@@ -294,7 +299,10 @@ Para tener en cuenta:
   lockstep: no hay rollback.
 - **F10 > Online**, dentro del juego, hace lo mismo y además deja al jugador 1 elegir la operación, la
   dificultad, el cirujano y el atraso en una lista.
-- En línea no funcionan los Wii Remote reales, el avance rápido ni los mods.
+- **Un Wii Remote real** también juega en línea, en una de las dos PC o en ambas: elige *WII REMOTE* en el launcher
+  y emparéjalo ahí antes de abrir *En línea*. Si está apagado cuando empieza el juego, presiona un botón; mientras
+  está apagado, juega el mouse. Todavía no se probó con un control real, solo con uno simulado.
+- En línea no funcionan el avance rápido ni los mods.
 
 Los detalles están en [docs/ONLINE_PLAY.md](docs/ONLINE_PLAY.md#español).
 
@@ -306,7 +314,7 @@ operaciones de sus capítulos 1 a 8 se juegan dentro de New Blood:
 1. Agrega el disco en el launcher (*Discos*), además del de New Blood. Solo se extrae.
 2. En la selección de episodio, presiona el botón **NB** debajo de *Mode*. Cambia a **SO** y la lista muestra
    las operaciones de Second Opinion, todas abiertas. Presiónalo otra vez para volver.
-3. Elige el modo y la operación, solo o en cooperativo. No tienen puntaje y empiezan sin su historia.
+3. Elige el modo y la operación, solo o en cooperativo. Tienen su historia y su reunión previa, y la lista guarda tu rango.
 
 En línea, los dos necesitan el mismo disco de Second Opinion. Si uno no lo tiene, o tiene el de la otra región,
 el botón se ve gris y no hace nada. Más en

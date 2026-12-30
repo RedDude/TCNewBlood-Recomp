@@ -1,0 +1,142 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index 1357b01..e075962 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -22,6 +22,9 @@
+ //     Opinion's for the script, the messages, the shapes and those pictures.
+ //   - An inflammation brings its medicine, the blue bottle. In Second Opinion the wound itself puts it on the
+ //     screen (0x8006D718); in New Blood the script does, and Second Opinion's scripts (1-3, 1-6) do not ask.
++//   - What is put in a patient is drawn at Second Opinion's size: New Blood has the same table, a row for each
++//     model, but nearly everything in it is half as big. With its own, Triti's triangles did not touch.
++//   - An aneurysm grows, bursts and hurts as in Second Opinion: New Blood's burst takes three times the vitals.
+ // When it ends, the table goes back to how it was, and so does the progress: the score belongs to an
+ // operation this game does not have.
+ //
+@@ -207,6 +210,82 @@ std::optional<uint32_t> InDol(const Bytes& dol, uint32_t address, uint32_t size)
+     return std::nullopt;
+ }
+ 
++// Two tables of Second Opinion's main.dol, found by what is in them, so it serves for both discs.
++//
++// How big each model is drawn: 0x18 bytes each, the wound, the model, its size (three numbers) and its depth.
++// The first 94 are the same models in both games; New Blood added its own after them.
++constexpr uint32_t kSizes = 0x80402AC0u;
++constexpr uint32_t kSizesRow = 0x18u;
++constexpr uint32_t kSizesFirst = 1; // the first is another thing in each game
++constexpr uint32_t kSizesEnd = 94;
++constexpr uint32_t kSizesModel = 4, kSizesSize = 8;
++// How an aneurysm behaves: by difficulty, where its rows are and how many. Of New Blood's six, the first three
++// are the ones Second Opinion's scripts ask for.
++constexpr uint32_t kAneurysms = 0x803DA110u;
++constexpr uint32_t kAneurysmLevels = 4; // Second Opinion has three: the last two play its hardest
++constexpr uint32_t kAneurysmRows = 3;
++constexpr uint32_t kAneurysmWords = 13;
++constexpr uint32_t kAneurysm = 0x28; // its row in the sizes
++// New Blood draws it at 1.2 of the table's size and Second Opinion at 0.7.
++constexpr float kAneurysmSize = 0.7f / 1.2f;
++// The vessel it is on: Second Opinion does not use the table for it. Measured on the picture of 2-4.
++constexpr uint32_t kVessel = 0x29;
++constexpr float kVesselSize = 0.6f;
++// Triti's triangles stand side by side on a grid of the 640x480 picture. On a wide screen the grid is wider
++// and the models are not, so these are widened as much: they only ever point up or down.
++constexpr uint32_t kTriti = 0x05;
++constexpr uint32_t kAspect = 0x80603134u; // the picture's width by its height
++constexpr float kNarrow = 4.0f / 3.0f;
++
++struct Tables {
++    std::vector<std::array<uint32_t, 3>> sizes;                                     // from kSizesFirst on
++    std::vector<std::array<uint32_t, kAneurysmRows * kAneurysmWords>> aneurysms; // by level
++};
++
++std::optional<Tables> ReadTables() {
++    Bytes dol;
++    if (!ReadFile(Disc() / "sys" / "main.dol", dol)) {
++        return std::nullopt;
++    }
++    Tables tables;
++    constexpr uint32_t kCount = kSizesEnd - kSizesFirst;
++    for (size_t at = 0; at + kCount * kSizesRow <= dol.size(); at += 4) {
++        uint32_t same = 0;
++        while (same < kCount && Big32(&dol[at + same * kSizesRow + kSizesModel]) ==
++                                    Memory::Read32(kSizes + (kSizesFirst + same) * kSizesRow + kSizesModel)) {
++            ++same;
++        }
++        if (same == kCount) {
++            for (uint32_t i = 0; i < kCount; ++i) {
++                const uint8_t* size = &dol[at + i * kSizesRow + kSizesSize];
++                tables.sizes.push_back({Big32(size), Big32(size + 4), Big32(size + 8)});
++            }
++            break;
++        }
++    }
++    // Its three levels follow one another, nine rows each. These are the first row of each one.
++    constexpr uint32_t kLevels = 3, kLevelSize = 9 * kAneurysmWords * 4;
++    constexpr float kFirstRows[kLevels][5] = {{3, 60, 20, 100, 5}, {4, 60, 40, 100, 7}, {5, 60, 45, 100, 16}};
++    for (size_t at = 0; at + kLevels * kLevelSize <= dol.size(); at += 4) {
++        bool same = true;
++        for (uint32_t level = 0; same && level < kLevels; ++level) {
++            for (uint32_t i = 0; same && i < 5; ++i) {
++                same = Big32(&dol[at + level * kLevelSize + i * 4]) == std::bit_cast<uint32_t>(kFirstRows[level][i]);
++            }
++        }
++        if (same) {
++            for (uint32_t level = 0; level < kLevels; ++level) {
++                auto& rows = tables.aneurysms.emplace_back();
++                for (uint32_t i = 0; i < rows.size(); ++i) {
++                    rows[i] = Big32(&dol[at + level * kLevelSize + i * 4]);
++                }
++            }
++            break;
++        }
++    }
++    return tables.sizes.empty() || tables.aneurysms.empty() ? std::nullopt : std::optional(tables);
++}
++
+ constexpr uint32_t kRecordWords = 13;
+ using Record = std::array<uint32_t, kRecordWords>;
+ 
+@@ -353,6 +432,32 @@ void WriteRecord(const Record& record) {
+     }
+ }
+ 
++void WriteTables(const Tables& tables) {
++    Keep(kSizes, kSizesEnd * kSizesRow);
++    for (uint32_t i = 0; i < tables.sizes.size(); ++i) {
++        const uint32_t row = kSizes + (kSizesFirst + i) * kSizesRow;
++        for (uint32_t axis = 0; axis < 3; ++axis) {
++            float size = std::bit_cast<float>(tables.sizes[i][axis]);
++            if (kSizesFirst + i == kAneurysm) {
++                size *= kAneurysmSize;
++            } else if (kSizesFirst + i == kVessel) {
++                size *= kVesselSize;
++            } else if (kSizesFirst + i == kTriti && axis == 0) {
++                size *= std::clamp(std::bit_cast<float>(Memory::Read32(kAspect)) / kNarrow, 1.0f, 2.0f);
++            }
++            Memory::Write32(row + kSizesSize + axis * 4, std::bit_cast<uint32_t>(size));
++        }
++    }
++    for (uint32_t level = 0; level < kAneurysmLevels; ++level) {
++        const auto& rows = tables.aneurysms[std::min<size_t>(level, tables.aneurysms.size() - 1)];
++        const uint32_t at = Memory::Read32(kAneurysms + level * 8);
++        Keep(at, static_cast<uint32_t>(rows.size()) * 4);
++        for (uint32_t i = 0; i < rows.size(); ++i) {
++            Memory::Write32(at + i * 4, rows[i]);
++        }
++    }
++}
++
+ // The path of each picture in Second Opinion's table: by character, by expression. Its table is found by its
+ // first picture, chr01_01, which only that table names; so it serves for both discs.
+ using Faces = std::vector<std::array<std::string, kFaceExpressions>>;
+@@ -767,6 +872,11 @@ bool Begin(int chapter, int episode) {
+     } else {
+         RT_LOG(RT_TAG_MOD) << "Second Opinion: who speaks in its messages could not be read" << std::endl;
+     }
++    if (const auto tables = ReadTables()) {
++        WriteTables(*tables);
++    } else {
++        RT_LOG(RT_TAG_MOD) << "Second Opinion: the sizes of its wounds could not be read" << std::endl;
++    }
+     // The areas are kept as AREA030A0000 and looked for as AREA030a0000: the same name until an episode 10,
+     // which New Blood does not have. Without them the camera is never set and the game stops.
+     if (Memory::Read32(kAreaName) == 0x78253032u) { // "x%02"

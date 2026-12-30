@@ -12,7 +12,8 @@
 //   setOption      write one setting to UserData\Config.toml (kOptions)
 //   resetOptions   every setting back to the original game
 //   setKey, setPad, resetControls   the keyboard keys and controller buttons (as in Animal Parade),
-//                                   and Trauma Center's motion keys (kMotionKeys)
+//                                   Trauma Center's motion keys (kMotionKeys) and the second
+//                                   player's controller (kSecondPlayerButtons)
 //   pairWii        look for a Wii Remote in pairing mode and pair it with Windows (PairWiiRemote)
 //   openFolder, openLog, setUiLanguage, minimize, drag, exit
 //   update         download a newer version with update.ps1, then close so that it can be put in
@@ -625,6 +626,20 @@ int32_t MotionKeyValue(const ConfigFile& config, const MotionKey& motion) {
     return motion.key;
 }
 
+// New Blood's second player, always on a game controller of their own: the lines of Config.toml
+// [second_player] and the button each starts with. The game reads the same ones, with the same
+// defaults (emulated_remote_host.cpp kSecondPlayerButtons, patches/wiicompiled/
+// new-blood-second-player-buttons.patch). The names are the first player's, plus "b2", a second B,
+// and "grab", A and B together.
+struct SecondPlayerButton {
+    const char* name;
+    const char* button;
+};
+const SecondPlayerButton kSecondPlayerButtons[14] = {
+    {"a", "south"}, {"b", "east"}, {"b2", "left_trigger"}, {"grab", "right_trigger"}, {"x", "west"}, {"y", "north"},
+    {"start", "start"}, {"z", "back"}, {"l", "left_shoulder"}, {"r", "right_shoulder"},
+    {"up", "dpad_up"}, {"down", "dpad_down"}, {"left", "dpad_left"}, {"right", "dpad_right"}};
+
 std::wstring ControlsJson(const ConfigFile& config) {
     const KeyboardFile keyboard = KeyboardFile::Load();
     const auto& player = keyboard.players[0];
@@ -635,6 +650,10 @@ std::wstring ControlsJson(const ConfigFile& config) {
     for (const MotionKey& motion : kMotionKeys) json << L",\"" << motion.action << L"\":" << MotionKeyValue(config, motion);
     json << L"},\"pad\":{";
     for (int i = 0; i < 12; ++i) json << (i ? L"," : L"") << L"\"" << Wide(kButtonNames[i]) << L"\":" << JsonString(Wide(PadShown(config, i)));
+    json << L"},\"pad2\":{";
+    for (const SecondPlayerButton& line : kSecondPlayerButtons)
+        json << (&line == kSecondPlayerButtons ? L"" : L",") << L"\"" << line.name << L"\":"
+             << JsonString(Wide(PadPrimary(config.Get("second_player", line.name).value_or(line.button))));
     json << L"}}";
     return json.str();
 }
@@ -673,6 +692,23 @@ void SetPad(const std::wstring& action, const std::string& value) {
     const std::string old = config.Get("controller", kButtonNames[i]).value_or("");
     const auto comma = old.find(',');
     config.Set("controller", kButtonNames[i], "\"" + value + (comma == std::string::npos ? "" : old.substr(comma)) + "\"");
+    config.Save();
+}
+
+void SetSecondPlayerPad(const std::wstring& action, const std::string& value) {
+    for (const SecondPlayerButton& line : kSecondPlayerButtons) {
+        if (action != Wide(line.name)) continue;
+        ConfigFile config = ConfigFile::Load();
+        config.Set("second_player", line.name, "\"" + value + "\"");
+        config.Save();
+        return;
+    }
+}
+
+void ResetSecondPlayerControls() {
+    ConfigFile config = ConfigFile::Load();
+    for (const SecondPlayerButton& line : kSecondPlayerButtons)
+        config.Set("second_player", line.name, std::string("\"") + line.button + "\"");
     config.Save();
 }
 
@@ -1487,10 +1523,13 @@ void OnPageMessage(const std::wstring& json) {
     } else if (cmd == L"setPad") {
         // Only the names the game knows: letters, digits and "_".
         const std::string value = Utf8(message[L"value"]);
-        if (!value.empty() && std::all_of(value.begin(), value.end(), [](char c) { return isalnum(static_cast<unsigned char>(c)) || c == '_'; }))
-            SetPad(message[L"action"], value);
+        if (!value.empty() && std::all_of(value.begin(), value.end(), [](char c) { return isalnum(static_cast<unsigned char>(c)) || c == '_'; })) {
+            if (message[L"player"] == L"2") SetSecondPlayerPad(message[L"action"], value);
+            else SetPad(message[L"action"], value);
+        }
     } else if (cmd == L"resetControls") {
-        ResetControls();
+        if (message[L"player"] == L"2") ResetSecondPlayerControls();
+        else ResetControls();
         PostToPage(StateJson());
     } else if (cmd == L"pairWii") {
         StartPairing();

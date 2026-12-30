@@ -1,0 +1,95 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+index 6bb79f5..9829c30 100644
+--- a/runtime/src/hle/game_mods/new_blood_comfort.cpp
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -11,9 +11,10 @@
+ //   new_blood_toggle_text = true             its Toggle way: each press of − turns the fast text on or
+ //                                            off and it stays so (A, B and a new part no longer turn it
+ //                                            off); only counts with the line above on
+-//   new_blood_straight_to_operation = true   after the briefing the operation starts at once, with the
+-//                                            surgeon chosen the last time and the fast text on; also
+-//                                            the SKIP button of the episode screen
++//   new_blood_straight_to_operation = true   an episode goes straight to its operation, without the
++//                                            story before it or the briefing, with the surgeon chosen
++//                                            the last time and the fast text on; also the SKIP button
++//                                            of the episode screen
+ //   new_blood_last_surgeon = 1               that surgeon, written by the mod: 1 Markus, 2 Valerie
+ //   new_blood_read_on = true                 in the story and the briefing, with the click held, each
+ //                                            line shows at its normal speed, waits a moment (longer for
+@@ -36,13 +37,15 @@
+ //     of its work area it starts the part at +0x18 and goes on to 4. Choosing the surgeon (part 6) comes
+ //     right before the operation (part 2) and leaves the choice at 0x8060325C (0 Markus, 1 Valerie); some
+ //     episodes have no part 6, for the story chooses. MsgCalc runs in between, so there the part about to
+-//     start can still be changed.
++//     start can still be changed. The story (part 0) and the briefing (part 1) come before those two, and in
++//     a few episodes a part 4 that does nothing; the chapters 8, 9 and 11 have no story and start at part 6.
++//     The story after the operation is one more part 0, with no operation after it.
+ //   - The voice: 0x80103D1C stops the one that plays, and does nothing when its handle is empty: the
+ //     word at 0x804F4FC8 + 4 * the channel, which is the byte 9 of what 0x80602FDC's word 0x38 names.
+ //
+ // Las comodidades de los mods de Second Opinion para New Blood: pasar las pantallas del principio y la
+-// película, saltar la historia la primera vez, texto rápido con − (apretado o a cada toque), pasar de la
+-// explicación directo a la operación con el último cirujano, y leer manteniendo el clic o al ritmo de la voz.
++// película, saltar la historia la primera vez, texto rápido con − (apretado o a cada toque), ir
++// directo a la operación, sin historia ni explicación y con el último cirujano, y leer manteniendo el clic o al ritmo de la voz.
+ 
+ #include "guest_abi/cpu_context.h"
+ #include "guest_abi/dispatch.h"
+@@ -86,7 +89,7 @@ Switch g_skipText{"new_blood_hold_to_skip_text", "Skip text",
+                   "The game's fast text, with the key or button of - in Controls."};
+ Switch g_toggleText{"new_blood_toggle_text", "Toggle", ""};
+ Switch g_straight{"new_blood_straight_to_operation", "Straight to the operation",
+-                  "After the briefing it starts at once: the last surgeon, and the text skipped until -. Also SKIP in Episode Select."};
++                  "No story before it and no briefing: the last surgeon, and the text skipped until -. Also SKIP in Episode Select."};
+ Switch g_readOn{"new_blood_read_on", "Hold the click to read on",
+                 "In the story each line waits a moment, by its length, and the next one follows."};
+ Switch g_readOnVoice{"new_blood_read_on_voice", "Go on when the voice ends",
+@@ -194,6 +197,20 @@ bool InStory(CpuContext* ctx) {
+     return stage != 0 && PartKind(stage, Memory::Read32(stage + kStagePart)) < kPartOperation;
+ }
+ 
++// Where an episode goes on without the story and the briefing: choosing the surgeon or, without that part, the
++// operation. The same part when no operation is left, as in the story after it.
++uint32_t PartWithoutStory(uint32_t stage, uint32_t part) {
++    for (uint32_t next = part;; ++next) {
++        const uint32_t kind = PartKind(stage, next);
++        if (kind == kNoPart) {
++            return part;
++        }
++        if (kind == kPartSurgeon || kind == kPartOperation) {
++            return next;
++        }
++    }
++}
++
+ // The surgeon chosen the last time: 1 Markus, 2 Valerie, 0 none yet (game thread only).
+ constexpr const char* kLastSurgeonKey = "new_blood_last_surgeon";
+ int g_lastSurgeon = std::clamp(static_cast<int>(RuntimeConfigFile::ModNumber(kLastSurgeonKey, 0.0)), 0, 2);
+@@ -221,7 +238,12 @@ void GoStraight(CpuContext* ctx) {
+     if (Memory::Read32(stage + kStageState) != kStateStartPart) {
+         return;
+     }
+-    const uint32_t part = Memory::Read32(stage + kStagePart);
++    const uint32_t starting = Memory::Read32(stage + kStagePart);
++    const uint32_t part = PartWithoutStory(stage, starting);
++    if (part != starting) {
++        Memory::Write32(stage + kStagePart, part);
++        RT_LOG(RT_TAG_MOD) << "Straight to the operation: from part " << starting << " to " << part << std::endl;
++    }
+     uint32_t kind = PartKind(stage, part);
+     if (kind == kPartSurgeon && g_lastSurgeon != 0 && PartKind(stage, part + 1) == kPartOperation) {
+         Memory::Write32(kSurgeonChosen, static_cast<uint32_t>(g_lastSurgeon - 1));
+@@ -388,11 +410,11 @@ void RunMovieStart(CpuContext* ctx) {
+     ctx->gpr[3] = 0x12u;
+ }
+ 
+-// The answer of the episode screen's step 8.
++// The answer of the episode screen's step 8. Going straight to the operation there is no story to ask about.
+ void AfterEpisodeChoice(CpuContext* ctx) {
+     constexpr uint32_t kStepYesOrNo = 0xCu;
+     constexpr uint32_t kStepPanel = 0xFu;
+-    if (g_askSkipStory && ctx->gpr[3] == kStepYesOrNo) {
++    if (g_askSkipStory && !g_straight && ctx->gpr[3] == kStepYesOrNo) {
+         ctx->gpr[3] = kStepPanel;
+     }
+ }

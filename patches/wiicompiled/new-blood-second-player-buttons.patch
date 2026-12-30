@@ -1,0 +1,174 @@
+diff --git a/runtime/include/runtime_config.h b/runtime/include/runtime_config.h
+index 9bce256..1191677 100644
+--- a/runtime/include/runtime_config.h
++++ b/runtime/include/runtime_config.h
+@@ -125,6 +125,9 @@ struct RuntimeUserConfig {
+     // A port falls back to the shared controllerButtons entry while its override is unset, so
+     // configs written before per-port bindings keep applying to every port unchanged.
+     std::array<std::array<std::optional<std::string>, 12>, 4> controllerPortButtons;
++    // [second_player]: the buttons of New Blood's second player, with the same button names. The
++    // lines and what each does are in emulated_remote_host.cpp (kSecondPlayerButtons).
++    std::map<std::string, std::string, std::less<>> secondPlayerButtons;
+     std::optional<bool> rumbleEnabled;
+     // Shake a motion controller to press the D-pad, like shaking a Wii Remote.
+     std::optional<bool> motionTrick;
+@@ -524,6 +527,15 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
+         }
+     }
+ 
++    if (const auto* section = document.contains("second_player") ? &document.at("second_player") : nullptr;
++        section != nullptr && section->is_table()) {
++        for (const auto& [key, value] : section->as_table()) {
++            if (value.is_string()) {
++                config.secondPlayerButtons[key] = value.as_string();
++            }
++        }
++    }
++
+     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
+     config.drawnScenes = FindConfigValue<std::string>(document, "video", "drawn_scenes");
+     config.forceAspect = FindConfigValue<bool>(document, "video", "force_aspect");
+@@ -950,6 +962,12 @@ inline bool SetPortControllerButton(uint32_t port, size_t index, std::string val
+     return WriteSetting("controller", key, FormatString(value));
+ }
+ 
++// A line of [second_player], or "" when it is not there.
++inline std::string SecondPlayerButton(std::string_view key) {
++    const auto it = Get().secondPlayerButtons.find(key);
++    return it == Get().secondPlayerButtons.end() ? std::string() : it->second;
++}
++
+ inline std::string ControllerExpression(const std::string& key) {
+     const auto it = Get().controllerExpressions.find(key);
+     return it == Get().controllerExpressions.end() ? std::string() : it->second;
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index 05e9680..c58151e 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -9,6 +9,7 @@
+ #include "bluetooth/netplay.h"
+ #include "bluetooth/test_bot.h"
+ #include "bluetooth/test_bot_eyes.h"
++#include "controller_button_names.h"
+ #include "det_clock.h"
+ #include "guest_abi/guest_region.h"
+ #include "input_bindings.h"
+@@ -750,11 +751,44 @@ EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+     return input;
+ }
+ 
++// The second player's buttons: the line of Config.toml [second_player] that changes each (the
++// launcher's Controls screen writes them, launcher/host/launcher.cpp kSecondPlayerButtons, with the
++// same names and defaults) and the button it is on without one. "grab" is A and B together: it
++// presses and grabs. B is on two, so that the Healing Touch (Z and B held) is one hand's.
++enum SecondPlayerAction { kActA, kActB, kActB2, kActGrab, kActOne, kActTwo, kActPlus, kActMinus, kActZ, kActC,
++                          kActUp, kActDown, kActLeft, kActRight, kSecondPlayerActions };
++struct SecondPlayerDefault {
++    const char* key;
++    const char* button;
++};
++constexpr std::array<SecondPlayerDefault, kSecondPlayerActions> kSecondPlayerButtons = {{
++    {"a", "south"}, {"b", "east"}, {"b2", "left_trigger"}, {"grab", "right_trigger"},
++    {"x", "west"}, {"y", "north"}, {"start", "start"}, {"z", "back"},
++    {"l", "left_shoulder"}, {"r", "right_shoulder"},
++    {"up", "dpad_up"}, {"down", "dpad_down"}, {"left", "dpad_left"}, {"right", "dpad_right"},
++}};
++
++// The controller button of each, read once: the launcher changes them with the game closed.
++const std::array<uint32_t, kSecondPlayerActions>& SecondPlayerButtons() {
++    static const std::array<uint32_t, kSecondPlayerActions> s_buttons = [] {
++        std::array<uint32_t, kSecondPlayerActions> buttons{};
++        for (size_t i = 0; i < buttons.size(); ++i) {
++            const SecondPlayerDefault& line = kSecondPlayerButtons[i];
++            const std::string chosen = RuntimeConfigFile::SecondPlayerButton(line.key);
++            const auto* native = ControllerNames::FindNativeButton(chosen.empty() ? line.button : chosen);
++            if (native == nullptr) {
++                RT_LOG(RT_TAG_CONFIG) << "Unknown second_player." << line.key << " button '" << chosen << "'" << std::endl;
++                native = ControllerNames::FindNativeButton(line.button);
++            }
++            buttons[i] = native->nativeButton;
++        }
++        return buttons;
++    }();
++    return s_buttons;
++}
++
+ // The second player's controls, all on one game controller: the right stick moves the pointer, the
+-// left stick is the Nunchuk's and picks tools, the right trigger is A and B together (it presses and
+-// grabs), the left trigger B, the left shoulder Z, the right shoulder C, the bottom button A, the right
+-// one B, Start + and Back -. Z and B held together are the Healing Touch, so the left shoulder with the
+-// left trigger.
++// left stick is the Nunchuk's and picks tools, and the buttons are SecondPlayerButtons'.
+ EmulatedInput ReadSecondPlayer(SDL_Gamepad* gamepad) {
+     static float s_x = 320.0f;
+     static float s_y = 240.0f;
+@@ -803,29 +837,35 @@ EmulatedInput ReadSecondPlayer(SDL_Gamepad* gamepad) {
+     stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, x, y);
+     input.stickX = x;
+     input.stickY = -y;
+-    const auto button = [&](SDL_GamepadButton from, uint16_t to) {
+-        if (SDL_GetGamepadButton(gamepad, from)) input.buttons |= to;
++    const auto held = [gamepad](SecondPlayerAction action) {
++        constexpr int kTriggerHeld = 10000;
++        const uint32_t from = SecondPlayerButtons()[action];
++        if (PADIsAxisButton(from)) {
++            const int value = SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(PADAxisButtonAxis(from)));
++            return (PADAxisButtonNegative(from) ? -value : value) > kTriggerHeld;
++        }
++        return from < SDL_GAMEPAD_BUTTON_COUNT && SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(from));
+     };
+-    button(SDL_GAMEPAD_BUTTON_SOUTH, RemoteButton::kA);
+-    button(SDL_GAMEPAD_BUTTON_EAST, RemoteButton::kB);
+-    button(SDL_GAMEPAD_BUTTON_WEST, RemoteButton::kOne);
+-    button(SDL_GAMEPAD_BUTTON_NORTH, RemoteButton::kTwo);
+-    button(SDL_GAMEPAD_BUTTON_START, RemoteButton::kPlus);
+-    button(SDL_GAMEPAD_BUTTON_BACK, RemoteButton::kMinus);
+-    button(SDL_GAMEPAD_BUTTON_DPAD_UP, RemoteButton::kUp);
+-    button(SDL_GAMEPAD_BUTTON_DPAD_DOWN, RemoteButton::kDown);
+-    button(SDL_GAMEPAD_BUTTON_DPAD_LEFT, RemoteButton::kLeft);
+-    button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RemoteButton::kRight);
+-    constexpr Sint16 kTriggerHeld = 10000;
+-    if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > kTriggerHeld) {
++    const auto button = [&](SecondPlayerAction from, uint16_t to) {
++        if (held(from)) input.buttons |= to;
++    };
++    button(kActA, RemoteButton::kA);
++    button(kActB, RemoteButton::kB);
++    button(kActB2, RemoteButton::kB);
++    button(kActOne, RemoteButton::kOne);
++    button(kActTwo, RemoteButton::kTwo);
++    button(kActPlus, RemoteButton::kPlus);
++    button(kActMinus, RemoteButton::kMinus);
++    button(kActUp, RemoteButton::kUp);
++    button(kActDown, RemoteButton::kDown);
++    button(kActLeft, RemoteButton::kLeft);
++    button(kActRight, RemoteButton::kRight);
++    if (held(kActGrab)) {
+         input.buttons |= RemoteButton::kA;
+         if (!TraumaCenterMouse::HoldsMagnification(kSecondSlot)) input.buttons |= RemoteButton::kB;
+     }
+-    if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > kTriggerHeld) {
+-        input.buttons |= RemoteButton::kB;
+-    }
+-    input.z = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+-    input.c = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
++    input.z = held(kActZ);
++    input.c = held(kActC);
+     return input;
+ }
+ 
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index a02629f..44686a4 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -1170,8 +1170,8 @@ void DrawControlModeSetting() {
+                                       ? "Two players: a second controller is the second player's."
+                                       : "Two players: a controller is the second player's.");
+         ImGui::TextDisabled("Its right stick moves the pointer and its left stick picks tools; right trigger "
+-                            "grabs and presses, A is A, left trigger is B, left shoulder Z. Press A on it to "
+-                            "join, then choose Co-Op.");
++                            "grabs and presses, A is A, left trigger is B, left shoulder Z (the launcher's "
++                            "Controls screen changes the buttons). Press A on it to join, then choose Co-Op.");
+     } else {
+         ImGui::TextDisabled("The game's instructions follow the choice after a restart.");
+     }

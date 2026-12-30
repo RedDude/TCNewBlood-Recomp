@@ -1,0 +1,37 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index ff30fab..63bd4f6 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -2051,6 +2051,32 @@ extern "C" void NewBloodBloodPool(CpuContext* ctx) {
+ }
+ FOREIGN_GAME_WRAPPER(RK2P01, 800315F0, NewBloodBloodPool);
+ 
++// Makes a player let go of the tool in use. In Second Opinion it takes nothing, as there is one player; here it
++// takes which one, but three wounds New Blood does not use (Triti's thorns in 3-10 among them) still give
++// themselves. The game then read and wrote far outside of the player's data, and stopped when it fell on the
++// console's hardware. The player is the one the game noted down as holding that wound; if nobody is, all of them.
++extern "C" void NewBloodLetGo(CpuContext* ctx) {
++    constexpr uint32_t kPlayers = 2, kHeldWounds = 0x80603740u, kRemotes = 0x8051B2A8u, kPlaying = 4;
++    const uint32_t wound = ctx->gpr[3];
++    if (wound < kPlayers) {
++        GuestFunctions::BaseTranslation(0x801A6BF4u)(ctx);
++        return;
++    }
++    bool holds[kPlayers] = {};
++    bool anyone = false;
++    for (uint32_t player = 0; player < kPlayers; ++player) {
++        holds[player] = Memory::Read32(kHeldWounds + player * 4) == wound;
++        anyone = anyone || holds[player];
++    }
++    for (uint32_t player = 0; player < kPlayers; ++player) {
++        if ((Memory::Read32(kRemotes + player * 4) & kPlaying) != 0 && (holds[player] || !anyone)) {
++            ctx->gpr[3] = player;
++            GuestFunctions::BaseTranslation(0x801A6BF4u)(ctx);
++        }
++    }
++}
++FOREIGN_GAME_WRAPPER(RK2P01, 801A6BF4, NewBloodLetGo);
++
+ extern "C" void NewBloodInflammation(CpuContext* ctx) {
+     GuestFunctions::BaseTranslation(0x80098E28u)(ctx);
+     NewBloodSecondOpinion::AfterInflammation();

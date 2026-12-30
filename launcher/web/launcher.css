@@ -192,6 +192,8 @@ h1.caps { font: 900 30px/1 var(--serif); letter-spacing: 0.06em; text-shadow: 0 
   background: linear-gradient(180deg, #FFFFFF 0%, #EDEDF0 55%, #CACACF 100%); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
   text-align: left; font: 700 17px var(--serif); font-stretch: 80%; color: var(--ink);
 }
+.online-frame { max-width: 600px; box-sizing: border-box; }
+.play-online { height: 46px; padding-left: 24px; font-size: 24px; }
 .action:hover { background: linear-gradient(180deg, #FFFFFF 0%, #EAFBE2 100%); }
 
 /* Options and controls: two columns of rows on a plate. */

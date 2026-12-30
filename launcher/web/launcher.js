@@ -18,8 +18,8 @@
 //   { cmd: 'resetOptions' }                  every setting back to the original game
 //   { cmd: 'setKey', action, scancode }      a keyboard key for a button, or for a motion (push, pull,
 //                                            turnLeft, turnRight)
-//   { cmd: 'setPad', action, value }         a controller button for a button
-//   { cmd: 'resetControls' }                 the keys and buttons the game starts with
+//   { cmd: 'setPad', player, action, value } a controller button for a button of player '1' or '2'
+//   { cmd: 'resetControls', player }         the keys and buttons that player starts with
 //   { cmd: 'pairWii' }                       look for a Wii Remote in pairing mode and pair it
 //   { cmd: 'openFolder' } | { cmd: 'openLog' }
 //   { cmd: 'setUiLanguage', value } | { cmd: 'minimize' } | { cmd: 'drag' } | { cmd: 'exit' }
@@ -66,7 +66,7 @@ const STRINGS = {
     running: 'RUNNING', done: 'DONE', waiting: 'WAITING',
     stageExtract: 'Extracting the disc', stageTranslate: 'Translating the game code', stageCompile: 'Compiling',
     cancel: 'Cancel', tryAgain: 'Try again', failedTitle: 'It did not finish', cancelled: 'The preparation was cancelled.',
-    readyTitle: 'Ready to operate', play: 'Play', playCaps: 'OPERATION READY', prepareCaps: 'PREPARE AND PLAY',
+    readyTitle: 'Ready to operate', play: 'Play', playOnline: 'Play online', playCaps: 'OPERATION READY', prepareCaps: 'PREPARE AND PLAY',
     f10: 'The options can also be changed inside the game with F10. They all start like the original game.',
     openFolder: 'Open settings folder', openLog: 'Open the newest log', rebuild: 'Prepare again', changeDisc: 'Discs',
     doneButton: 'Done', opening: 'Opening the game…', noLog: 'There are no logs yet.',
@@ -101,6 +101,11 @@ const STRINGS = {
     hintMouse: 'How you play: MOUSE. Click a tool to pick it, like the DS stylus.',
     hintKeys: 'How you play: MOUSE + KEYS. Keys 1 to 8 also pick tools, clockwise from the top.',
     hintPad: 'How you play: MOUSE + PAD. The stick picks tools, like the Nunchuk.',
+    playerOne: 'PLAYER 1', playerTwo: 'PLAYER 2', extrasCaps: 'SHORTCUTS', capRightStick: 'RIGHT STICK',
+    roleGrab: 'Use and grab', roleB2: 'Another B',
+    hintTwo: 'The second player always has a game controller of their own.',
+    hintTwoPad: 'You play with MOUSE + PAD, so the second player\u2019s is the second controller.',
+    twoFooter: 'Click a button to change it. If the new one is in use, the two swap. Online, each plays with the PLAYER 1 controls of their own PC.',
     hintWii: 'How you play: WII REMOTE. While it plays, the keys, the controller and the mouse are not used.',
     pairWii: 'Pair a Wii Remote', pairNote: 'Searches for a few seconds. Paired with SYNC, Windows remembers it: next time just press a button on it.',
     autoPair: 'Look for Wii Remotes on their own', sensorBarCaps: 'SENSOR BAR', sensorBar: 'Where it sits', below: 'BELOW THE TV', above: 'ABOVE THE TV',
@@ -147,7 +152,7 @@ const STRINGS = {
     running: 'EN CURSO', done: 'LISTO', waiting: 'EN ESPERA',
     stageExtract: 'Extrayendo el disco', stageTranslate: 'Traduciendo el código del juego', stageCompile: 'Compilando',
     cancel: 'Cancelar', tryAgain: 'Intentar de nuevo', failedTitle: 'No terminó', cancelled: 'Se canceló la preparación.',
-    readyTitle: 'Listo para operar', play: 'Jugar', playCaps: 'OPERACIÓN LISTA', prepareCaps: 'PREPARAR Y JUGAR',
+    readyTitle: 'Listo para operar', play: 'Jugar', playOnline: 'Jugar en línea', playCaps: 'OPERACIÓN LISTA', prepareCaps: 'PREPARAR Y JUGAR',
     f10: 'Las opciones también se cambian dentro del juego con F10. Todas empiezan como el juego original.',
     openFolder: 'Abrir carpeta de configuración', openLog: 'Abrir el registro más nuevo', rebuild: 'Volver a preparar', changeDisc: 'Discos',
     doneButton: 'Listo', opening: 'Abriendo el juego…', noLog: 'Todavía no hay registros.',
@@ -182,6 +187,11 @@ const STRINGS = {
     hintMouse: 'Cómo se juega: MOUSE. Haz clic en una herramienta para elegirla, como con el stylus del DS.',
     hintKeys: 'Cómo se juega: MOUSE + TECLAS. Las teclas 1 a 8 también eligen herramientas, en el sentido del reloj desde arriba.',
     hintPad: 'Cómo se juega: MOUSE + CONTROL. La palanca elige herramientas, como el Nunchuk.',
+    playerOne: 'JUGADOR 1', playerTwo: 'JUGADOR 2', extrasCaps: 'ATAJOS', capRightStick: 'PALANCA DER',
+    roleGrab: 'Usar y agarrar', roleB2: 'Otro B',
+    hintTwo: 'El segundo jugador siempre usa un control propio.',
+    hintTwoPad: 'Juegas con MOUSE + CONTROL, así que el del segundo jugador es el segundo control.',
+    twoFooter: 'Haz clic en un botón para cambiarlo. Si el nuevo ya se usa, los dos se intercambian. En línea, cada uno juega con los controles de JUGADOR 1 de su PC.',
     hintWii: 'Cómo se juega: WII REMOTE. Mientras juega él, no se usan las teclas, el control ni el mouse.',
     pairWii: 'Emparejar un Wii Remote', pairNote: 'Busca unos segundos. Si lo emparejas con SYNC, Windows lo recuerda: la próxima vez basta con presionar un botón.',
     autoPair: 'Buscar Wii Remotes solo', sensorBarCaps: 'BARRA DE SENSORES', sensorBar: 'Dónde está', below: 'ABAJO DE LA TELE', above: 'ARRIBA DE LA TELE',
@@ -272,7 +282,9 @@ const MOTION_BINDS = [
   { id: 'push', label: 'motionPush', role: 'rolePush' }, { id: 'pull', label: 'motionPull', role: 'rolePull' },
   { id: 'turnLeft', label: 'motionTurnLeft', role: 'roleTurn' }, { id: 'turnRight', label: 'motionTurnRight', role: 'roleTurn' }
 ];
-const ALL_BINDS = REMOTE_BINDS.concat(STICK_BINDS, NUNCHUK_BINDS, MOTION_BINDS);
+// The second player's own (host/launcher.cpp kSecondPlayerButtons), next to the same Wii buttons.
+const SECOND_PLAYER_BINDS = [{ id: 'grab', wii: 'A + B', role: 'roleGrab' }, { id: 'b2', wii: 'B', role: 'roleB2' }];
+const ALL_BINDS = REMOTE_BINDS.concat(STICK_BINDS, NUNCHUK_BINDS, MOTION_BINDS, SECOND_PLAYER_BINDS);
 
 function bindName(bind) {
   return bind.label ? t()[bind.label] : wiiLabel(bind.wii);
@@ -315,8 +327,8 @@ const MODS = [
   { key: 'straightOperation', group: 'story',
     en: 'Straight to the operation', es: 'Directo a la operación',
     summary: { en: 'After the briefing, with the last surgeon.', es: 'Tras la explicación, con el último cirujano.' },
-    hint: { en: 'When the briefing ends the operation starts at once: the game does not ask for the surgeon and uses the one you chose the last time, also after closing the game. The first time it still asks. The operation starts with its text skipped; {key} brings the normal text back. To choose another surgeon, turn this off for a moment, also in the game with F10.',
-      es: 'Al terminar la explicación la operación empieza de inmediato: el juego no pregunta por el cirujano y usa el que elegiste la última vez, también después de cerrar el juego. La primera vez sí pregunta. La operación empieza saltando su texto; {key} vuelve al texto normal. Para elegir otro cirujano, apágalo un momento, también dentro del juego con F10.' } },
+    hint: { en: 'An episode goes straight to its operation, without the story before it or the briefing: the game does not ask for the surgeon and uses the one you chose the last time, also after closing the game. The first time it still asks. The operation starts with its text skipped; {key} brings the normal text back. It is also the SKIP button of the game\u2019s Episode Select screen, green while on: to see the story or choose another surgeon, turn it off there. The story after the operation is still shown.',
+      es: 'El episodio va directo a su operación, sin la historia de antes ni la explicación: el juego no pregunta por el cirujano y usa el que elegiste la última vez, también después de cerrar el juego. La primera vez sí pregunta. La operación empieza saltando su texto; {key} vuelve al texto normal. Es también el botón SKIP de la pantalla Episode Select del juego, verde cuando está prendido: para ver la historia o elegir otro cirujano, apágalo ahí. La historia de después de la operación sí se ve.' } },
   { key: 'readOn', group: 'story',
     en: 'Hold the click to read on', es: 'Mantener el clic para leer',
     summary: { en: 'Hold the click: it reads on by itself.', es: 'Mantén el clic: avanza solo.' },
@@ -338,8 +350,9 @@ const state = {
   discs: { RK2P01: null, RKDP01: null, RKDEEB: null }, current: null,  // current: New Blood's, once it is chosen
   stage: 0, fraction: 0, error: '', failed: false,
   options: Object.assign({}, ORIGINAL),
-  controls: { keys: {}, pad: {} },
-  device: 'keys', listening: null,
+  controls: { keys: {}, pad: {}, pad2: {} },  // pad2: the second player's controller
+  player: 1,  // whose controls the Controls screen shows
+  device: 'keys', listening: null,  // device: 'keys', 'pad', 'motions'; what listens can also be 'pad2'
   wii: { state: 'idle', bluetooth: true, paired: false },
   online: { name: '', address: '', port: '27500' },
   onlineRequest: null,  // the last 'online' message, for "Try again" after a preparation that failed
@@ -461,12 +474,13 @@ function renderReady() {
   ].map(([label, attribute]) => '<div class="action-frame"><button class="action" ' + attribute + '>' + w[label] + '</button></div>').join('');
   // While a new version downloads, the game is not prepared or started: the launcher closes soon.
   const busy = state.update && state.update.status === 'downloading' ? ' aria-disabled="true"' : '';
-  return '<div class="stack">' +
+  return '<div class="stack' + (state.update ? ' compact' : '') + '">' +
     '<h1>' + w.readyTitle + '</h1>' +
     '<div class="play-frame"><button class="play" data-cmd="play"' + busy + '><span class="word">' + w.play + '</span>' +
     '<span style="display:flex;flex-direction:column;gap:2px"><span class="caps">' + (built ? w.playCaps : w.prepareCaps) + '</span>' +
     '<span class="disc">' + w.discNewBlood + '</span></span>' +
     '<span class="arrow" aria-hidden="true"><svg width="34" height="38" viewBox="0 0 34 38" style="margin-left:34px"><path d="M6 3 L31 19 L6 35 Z" fill="#F6E6C8"/></svg></span></button></div>' +
+    '<div class="action-frame online-frame"><button class="action play-online" data-go="online"' + busy + '>' + w.playOnline + '</button></div>' +
     renderUpdate() +
     '<div class="info" style="max-width:600px;font-size:16px;padding:10px 16px">: ' + w.f10 + '</div>' +
     '<div class="actions-grid">' + actions + '</div></div>';
@@ -603,7 +617,7 @@ function wiiLabel(text) {
 
 function bindRow(bind, device = state.device) {
   const w = t();
-  const value = device === 'keys' ? state.controls.keys[bind.id] : state.controls.pad[bind.id];
+  const value = state.controls[device][bind.id];
   const listening = state.listening && state.listening.device === device && state.listening.id === bind.id;
   const cap = listening ? w.press : (device === 'keys' ? keyName(value) : (PAD_LABEL[value] || value || w.none));
   const name = bindName(bind);
@@ -616,7 +630,31 @@ function fixedRow(wii, role, cap) {
   return '<div class="bind"><span class="wii">' + wii + '</span><span class="role">' + role + '</span><span class="cap fixed">' + cap + '</span></div>';
 }
 
+// The first player or the second, next to the title of the Controls screen.
+function playerChoices() {
+  const w = t();
+  return '<div class="choices" role="group" style="gap:16px;flex:1 1 auto">' + [[1, w.playerOne], [2, w.playerTwo]].map(([value, label]) =>
+    '<button class="choice" aria-pressed="' + (state.player === value) + '" data-player="' + value + '">' + label + '</button>').join('') + '</div>';
+}
+
+// The second player's controls: always a game controller, whatever the first one plays with.
+function renderSecondPlayer() {
+  const w = t(), waiting = state.listening;
+  const rows = (binds) => binds.map((b) => bindRow(b, 'pad2')).join('');
+  const footer = waiting ? w.listenPad.replace('{name}', bindName(ALL_BINDS.find((b) => b.id === waiting.id))) : w.twoFooter;
+  return '<div class="stack tight">' +
+    '<div class="head-row"><h1 class="caps">' + w.controlsCaps + '</h1>' + playerChoices() + '<button class="ring-button" data-go="back">' + w.doneButton + '</button></div>' +
+    '<span class="mode-hint">' + (state.options.controlMode === 'pad' ? w.hintTwoPad : w.hintTwo) + '</span>' +
+    '<div class="plate small"><div class="inner columns">' +
+    '<div class="column" style="gap:0"><div class="group">' + w.wiiRemoteCaps + '</div>' + rows(REMOTE_BINDS) + '</div>' +
+    '<div class="column" style="gap:0"><div class="group">' + w.nunchukCaps + '</div>' + fixedRow(w.stick, w.roleStick, w.capLeftStick) + rows(NUNCHUK_BINDS) +
+    '<div class="group spaced">' + w.extrasCaps + '</div>' + rows(SECOND_PLAYER_BINDS) + fixedRow(w.pointer, w.rolePointer, w.capRightStick) + '</div></div></div>' +
+    '<div class="footer"><span class="text' + (waiting ? ' waiting' : '') + '">: ' + footer + '</span>' +
+    '<button class="ring-button small" data-cmd="resetControls">' + w.ctlReset + '</button></div></div>';
+}
+
 function renderControls() {
+  if (state.player === 2) return renderSecondPlayer();
   const w = t(), o = state.options;
   const wiiPlays = o.controlMode === 'wii';
   const hint = { mouse: w.hintMouse, keys: w.hintKeys, pad: w.hintPad, wii: w.hintWii }[o.controlMode];
@@ -668,7 +706,7 @@ function renderControls() {
         '<button class="choice" aria-pressed="' + (state.device === value) + '" data-device="' + value + '">' + label + '</button>').join('') +
       '</div><span class="mode-hint" style="flex:1 1 auto;min-width:0">' + (state.device === 'motions' ? w.hintMotions : hint) + '</span></div>';
   return '<div class="stack tight">' +
-    '<div class="head-row"><h1 class="caps">' + w.controlsCaps + '</h1><button class="ring-button" data-go="back">' + w.doneButton + '</button></div>' +
+    '<div class="head-row"><h1 class="caps">' + w.controlsCaps + '</h1>' + playerChoices() + '<button class="ring-button" data-go="back">' + w.doneButton + '</button></div>' +
     deviceRow +
     '<div class="plate small"><div class="inner columns">' + panel + '</div></div>' +
     '<div class="footer"><span class="text' + (waiting ? ' waiting' : '') + '">: ' + footer + '</span>' +
@@ -750,14 +788,16 @@ function stopListening() {
 
 // A key or button already used by another button swaps with it, so no button is left without one.
 function bind(device, id, value) {
-  const binds = state.controls[device === 'keys' ? 'keys' : 'pad'];
+  const binds = state.controls[device];
+  const save = (action, now) => send(device === 'keys' ? { cmd: 'setKey', action, scancode: now }
+    : { cmd: 'setPad', player: device === 'pad2' ? '2' : '1', action, value: now });
   const other = Object.keys(binds).find((k) => k !== id && binds[k] === value);
   if (other) {
     binds[other] = binds[id];
-    send(device === 'keys' ? { cmd: 'setKey', action: other, scancode: binds[other] } : { cmd: 'setPad', action: other, value: binds[other] });
+    save(other, binds[other]);
   }
   binds[id] = value;
-  send(device === 'keys' ? { cmd: 'setKey', action: id, scancode: value } : { cmd: 'setPad', action: id, value });
+  save(id, value);
   stopListening();
   render();
 }
@@ -773,20 +813,20 @@ function startPadWatch() {
       pad.buttons.forEach((b, i) => {
         const key = pad.index + ':' + i;
         if (!b.pressed) held.delete(key);
-        else if (!held.has(key) && state.listening && PAD_BUTTONS[i]) bind('pad', state.listening.id, PAD_BUTTONS[i]);
+        else if (!held.has(key) && state.listening && PAD_BUTTONS[i]) bind(state.listening.device, state.listening.id, PAD_BUTTONS[i]);
       });
     }
   }, 50);
 }
 
 function listen(id) {
-  const device = state.device === 'motions' ? 'keys' : state.device;
+  const device = state.player === 2 ? 'pad2' : state.device === 'motions' ? 'keys' : state.device;
   if (state.listening && state.listening.id === id && state.listening.device === device) {
     stopListening();
   } else {
     stopListening();
     state.listening = { device, id };
-    if (device === 'pad') startPadWatch();
+    if (device !== 'keys') startPadWatch();
   }
   render();
 }
@@ -828,6 +868,10 @@ document.addEventListener('click', (event) => {
     stopListening();
     state.device = d.device;
     render();
+  } else if (d.player) {
+    stopListening();
+    state.player = Number(d.player);
+    render();
   } else if (d.bind) {
     listen(d.bind);
   } else if (d.modToggle !== undefined) {
@@ -848,6 +892,7 @@ document.addEventListener('click', (event) => {
     if (cmd === 'play' || cmd === 'rebuild' || cmd === 'prepare') { state.failed = false; state.error = ''; }
     if (cmd === 'resetOptions') { state.options = Object.assign({}, ORIGINAL, { gameLanguage: state.options.gameLanguage }); render(); }
     if (cmd === 'pairWii') { state.wii.state = 'searching'; render(); }
+    if (cmd === 'resetControls') { stopListening(); send({ cmd, player: String(state.player) }); return; }
     send({ cmd });
   } else if (target.id === 'minimize') {
     send({ cmd: 'minimize' });
@@ -1050,7 +1095,9 @@ if (window.chrome && window.chrome.webview) {
       keys: { a: 44, b: 225, x: 30, y: 31, start: 19, z: 224, l: 20, r: 8, up: 82, down: 81, left: 80, right: 79,
         stickUp: 26, stickDown: 22, stickLeft: 4, stickRight: 7 },
       pad: { a: 'south', b: 'east', x: 'west', y: 'north', start: 'start', z: 'right_shoulder', l: 'left_trigger', r: 'right_trigger',
-        up: 'dpad_up', down: 'dpad_down', left: 'dpad_left', right: 'dpad_right' }
+        up: 'dpad_up', down: 'dpad_down', left: 'dpad_left', right: 'dpad_right' },
+      pad2: { a: 'south', b: 'east', b2: 'left_trigger', grab: 'right_trigger', x: 'west', y: 'north', start: 'start', z: 'back',
+        l: 'left_shoulder', r: 'right_shoulder', up: 'dpad_up', down: 'dpad_down', left: 'dpad_left', right: 'dpad_right' }
     },
     wii: { bluetooth: true, paired: false }
   };

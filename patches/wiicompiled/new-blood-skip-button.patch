@@ -1,0 +1,261 @@
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+index 2fc704d..6bb79f5 100644
+--- a/runtime/src/hle/game_mods/new_blood_comfort.cpp
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -12,7 +12,8 @@
+ //                                            off and it stays so (A, B and a new part no longer turn it
+ //                                            off); only counts with the line above on
+ //   new_blood_straight_to_operation = true   after the briefing the operation starts at once, with the
+-//                                            surgeon chosen the last time and the fast text on
++//                                            surgeon chosen the last time and the fast text on; also
++//                                            the SKIP button of the episode screen
+ //   new_blood_last_surgeon = 1               that surgeon, written by the mod: 1 Markus, 2 Valerie
+ //   new_blood_read_on = true                 in the story and the briefing, with the click held, each
+ //                                            line shows at its normal speed, waits a moment (longer for
+@@ -85,7 +86,7 @@ Switch g_skipText{"new_blood_hold_to_skip_text", "Skip text",
+                   "The game's fast text, with the key or button of - in Controls."};
+ Switch g_toggleText{"new_blood_toggle_text", "Toggle", ""};
+ Switch g_straight{"new_blood_straight_to_operation", "Straight to the operation",
+-                  "After the briefing it starts at once: the last surgeon chosen, and the text skipped until -."};
++                  "After the briefing it starts at once: the last surgeon, and the text skipped until -. Also SKIP in Episode Select."};
+ Switch g_readOn{"new_blood_read_on", "Hold the click to read on",
+                 "In the story each line waits a moment, by its length, and the next one follows."};
+ Switch g_readOnVoice{"new_blood_read_on_voice", "Go on when the voice ends",
+@@ -354,6 +355,13 @@ bool ReadOn(CpuContext* ctx) {
+ 
+ void PageOpened() { g_page = {}; }
+ 
++bool StraightToOperation() { return static_cast<bool>(g_straight); }
++
++void SetStraightToOperation(bool on) {
++    g_straight.on.store(on, std::memory_order_relaxed);
++    RuntimeConfigFile::SetModEnabled(g_straight.key, on);
++}
++
+ // The title's step 1: once the pictures are there, on to the movie or to the title itself.
+ void RunFirstScreen(CpuContext* ctx) {
+     GuestFunctions::BaseTranslation(0x80112FF8u)(ctx);
+diff --git a/runtime/src/hle/game_mods/new_blood_mods.h b/runtime/src/hle/game_mods/new_blood_mods.h
+index abf2977..3ba4151 100644
+--- a/runtime/src/hle/game_mods/new_blood_mods.h
++++ b/runtime/src/hle/game_mods/new_blood_mods.h
+@@ -50,6 +50,9 @@ void AfterEpisodeChoice(uint32_t screen, CpuContext* ctx);
+ namespace NewBloodComfort {
+ // Every time the game opens a page of a message.
+ void PageOpened();
++// "Straight to the operation", which the episode screen's SKIP button turns on and off.
++bool StraightToOperation();
++void SetStraightToOperation(bool on);
+ } // namespace NewBloodComfort
+ 
+ namespace NewBloodControlTexts {
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index b700d73..1357b01 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -31,6 +31,8 @@
+ //   - The screen asks about a chapter and an episode whether it is open and whether it has a score. While
+ //     the list is Second Opinion's, all of them are open and none has a score.
+ //   - The button is the one of "Mode" drawn again further down, with other letters.
++// Below it, or in its place without Second Opinion's disc, "SKIP" turns "Straight to the operation" on and
++// off (new_blood_comfort.cpp): green while it is on. Online it is not there: the mods stay as both agreed.
+ //
+ // Las operaciones de Second Opinion (disco europeo o de EE. UU.) con el motor de New Blood, para uno o dos cirujanos.
+ // Se leen del disco del propio jugador; aquí no viene nada de él. Mientras dura una, conserva su número
+@@ -478,7 +480,7 @@ constexpr uint32_t kEpisodeFlags = 56;
+ constexpr uint32_t kButtonsPressed = 0x8051B2BCu;
+ constexpr uint32_t kChooseButtons = 0x804774B0u; // which of them choose
+ 
+-constexpr float kButtonBelow = 88.0f; // how much further down than "Mode"
++constexpr float kButtonBelow = 88.0f; // how much further down than "Mode", and each button than the other
+ 
+ struct List {
+     bool open = false; // it is Second Opinion's
+@@ -491,8 +493,13 @@ struct List {
+ List s_list;          // game thread only
+ bool s_over = false;  // the pointer is on the button
+ bool s_pressed = false;
++bool s_overSkip = false; // and on "SKIP"
++bool s_pressedSkip = false;
+ bool s_back = false; // the screen comes back from one of these operations
+-bool s_drawing = false; // the button, not "Mode"
++bool s_drawing = false; // a button, not "Mode":
++float s_drawBelow = 0;  // how much further down,
++uint32_t s_drawSolid = 0xFF;
++bool s_drawLit = false; // and whether its ring is the green one
+ float s_drawnX = 0;
+ float s_drawnY = 0;
+ bool s_drawn = false;
+@@ -615,6 +622,14 @@ bool ButtonIsOff() {
+     return Lobby::Playing() && Lobby::SecondOpinion() != Lobby::Discs::Both;
+ }
+ 
++bool HasSkipButton() {
++    return !Lobby::Playing();
++}
++
++float SkipButtonBelow() {
++    return HasButton() ? 2 * kButtonBelow : kButtonBelow;
++}
++
+ // The shapes of the body in 1-1, with one view more. A file has a word, "MHD1", three words, how many views
+ // and the views: what each is, 0, three words, its camera, its shape and some points (the first has five). New Blood's own 1-1 looks at the
+ // body from another place when it comes back to it, a rule written with those numbers (0x801242B0), and that
+@@ -822,11 +837,19 @@ void CloseList() {
+ void AfterEpisodeChoice(uint32_t screen, CpuContext* ctx) {
+     constexpr uint32_t kStay = 0xFFFFFFFFu;
+     constexpr uint32_t kChooseSound = 1;
++    const uint32_t step = ctx->gpr[3];
++    if (s_pressedSkip) {
++        s_pressedSkip = false;
++        if (step == kStay) {
++            NewBloodComfort::SetStraightToOperation(!NewBloodComfort::StraightToOperation());
++            PlaySound(kChooseSound, ctx);
++            ctx->gpr[3] = step;
++        }
++    }
+     if (!s_pressed) {
+         return;
+     }
+     s_pressed = false;
+-    const uint32_t step = ctx->gpr[3];
+     if (step == kStay) {
+         const bool open = s_list.open;
+         s_list.chosen[open] = Memory::Read32(screen + kChosen);
+@@ -847,57 +870,65 @@ void AfterEpisodeChoice(uint32_t screen, CpuContext* ctx) {
+ void RunModeTouched(uint32_t function, CpuContext* ctx) {
+     constexpr uint32_t kShown = 0x210u;
+     constexpr float kCentreX = 538.0f;
+-    constexpr float kCentreY = 130.0f + kButtonBelow;
++    constexpr float kCentreY = 130.0f;
+     constexpr float kRadius = 42.0f;
+     const float x = static_cast<float>(ctx->fpr[1].d) - kCentreX;
+     const float y = static_cast<float>(ctx->fpr[2].d) - kCentreY;
+-    const bool over =
+-        HasButton() && (Memory::Read32(ctx->gpr[3] + kShown) & 2) != 0 && x * x + y * y <= kRadius * kRadius;
++    const bool shown = (Memory::Read32(ctx->gpr[3] + kShown) & 2) != 0;
++    const auto touches = [&](float below) { return shown && x * x + (y - below) * (y - below) <= kRadius * kRadius; };
++    const bool over = HasButton() && touches(kButtonBelow);
++    const bool overSkip = HasSkipButton() && touches(SkipButtonBelow());
+     GuestFunctions::BaseTranslation(function)(ctx);
+     const uint32_t answer = ctx->gpr[3];
+-    if (over && !s_over && !ButtonIsOff()) {
++    if ((over && !s_over && !ButtonIsOff()) || (overSkip && !s_overSkip)) {
+         PlaySound(0, ctx);
+         ctx->gpr[3] = answer;
+     }
+     s_over = over && !ButtonIsOff();
++    s_overSkip = overSkip;
+     const uint32_t pressed = Memory::Read32(kButtonsPressed);
+     const uint32_t choose = Memory::Read32(kChooseButtons);
+-    if (over && (pressed & choose) != 0) {
+-        s_pressed = !ButtonIsOff();
++    if ((over || overSkip) && (pressed & choose) != 0) {
++        s_pressed = over && !ButtonIsOff();
++        s_pressedSkip = overSkip;
+         Memory::Write32(kButtonsPressed, pressed & ~choose);
+     }
+ }
+ 
+-// Drawing "Mode" (r3): once more for the button.
+-void RunModeDraw(uint32_t function, CpuContext* ctx) {
++// A button like "Mode" (its work area) further down: a ring with some letters (up to 7) of a color.
++struct Look {
++    float below;
++    const char* letters;
++    float lettersAt; // from the left of the ring's own picture
++    uint32_t color;
++    uint32_t solid;
++    bool lit;
++};
++void DrawButton(uint32_t function, uint32_t mode, const Look& look, CpuContext* ctx) {
+     constexpr uint32_t kDrawText = 0x80156098u;
+     constexpr uint32_t kSetUpDrawing = 0x80151ED4u;
+     constexpr uint32_t kText = kListed + 55 * kListedSize + 0x10; // part of the last card, which is not read
+-    // The steps of the screen with a score, which has its panel there.
+-    constexpr uint32_t kStep = 0x1Cu;
+-    constexpr uint32_t kStepScore = 0xF;
+-    constexpr uint32_t kStepStart = 0x12;
+-    const uint32_t mode = ctx->gpr[3];
+-    GuestFunctions::BaseTranslation(function)(ctx);
+-    const uint32_t screen = Screen();
+-    const uint32_t step = screen != 0 ? Memory::Read32(screen + kStep) : kStepScore;
+-    if (!HasButton() || (step >= kStepScore && step <= kStepStart)) {
+-        return;
+-    }
++    constexpr uint32_t kTextSize = 8;
+     s_drawing = true;
+     s_drawn = false;
++    s_drawBelow = look.below;
++    s_drawSolid = look.solid;
++    s_drawLit = look.lit;
+     ctx->gpr[3] = mode;
+     GuestFunctions::BaseTranslation(function)(ctx);
+     s_drawing = false;
+     if (!s_drawn) {
+         return;
+     }
+-    const Kept kept = Copy(kText, 4);
+-    Memory::Write32(kText, s_list.open ? 0x534F0000u : 0x4E420000u); // "SO", "NB"
++    const Kept kept = Copy(kText, kTextSize);
++    const size_t length = std::strlen(look.letters);
++    for (uint32_t i = 0; i < kTextSize; ++i) {
++        Memory::Write8(kText + i, i < length ? static_cast<uint8_t>(look.letters[i]) : 0);
++    }
+     InvokeIndirectCpu(kSetUpDrawing, ctx);
+-    ctx->gpr[3] = ButtonIsOff() ? 0x8080809Fu : 0xFFE9A8FFu;
++    ctx->gpr[3] = look.color;
+     ctx->gpr[4] = kText;
+-    ctx->fpr[1].d = s_drawnX + 28;
++    ctx->fpr[1].d = s_drawnX + look.lettersAt;
+     ctx->fpr[2].d = s_drawnY + 2;
+     ctx->fpr[3].d = ctx->fpr[4].d = ctx->fpr[5].d = 0;
+     InvokeIndirectCpu(kDrawText, ctx);
+@@ -906,6 +937,33 @@ void RunModeDraw(uint32_t function, CpuContext* ctx) {
+     }
+ }
+ 
++// Drawing "Mode" (r3): once more for each button.
++void RunModeDraw(uint32_t function, CpuContext* ctx) {
++    // The steps of the screen with a score, which has its panel there.
++    constexpr uint32_t kStep = 0x1Cu;
++    constexpr uint32_t kStepScore = 0xF;
++    constexpr uint32_t kStepStart = 0x12;
++    constexpr uint32_t kGold = 0xFFE9A8FFu;
++    constexpr uint32_t kGrey = 0x8080809Fu;
++    constexpr uint32_t kPale = 0xA8A8A8FFu;
++    const uint32_t mode = ctx->gpr[3];
++    GuestFunctions::BaseTranslation(function)(ctx);
++    const uint32_t screen = Screen();
++    const uint32_t step = screen != 0 ? Memory::Read32(screen + kStep) : kStepScore;
++    if (step >= kStepScore && step <= kStepStart) {
++        return;
++    }
++    if (HasButton()) {
++        const bool off = ButtonIsOff();
++        DrawButton(function, mode,
++                   {kButtonBelow, s_list.open ? "SO" : "NB", 28, off ? kGrey : kGold, off ? 0x50u : 0xFFu, s_over}, ctx);
++    }
++    if (HasSkipButton()) {
++        const bool on = NewBloodComfort::StraightToOperation();
++        DrawButton(function, mode, {SkipButtonBelow(), "SKIP", 21, on ? kGold : kPale, 0xFF, on || s_overSkip}, ctx);
++    }
++}
++
+ // Drawing a picture of a set (r3 how solid, r4 the set, r5 which, f1 and f2 where).
+ void RunPicture(uint32_t function, CpuContext* ctx) {
+     constexpr uint32_t kDigits = 0x21;
+@@ -919,10 +977,10 @@ void RunPicture(uint32_t function, CpuContext* ctx) {
+         constexpr uint32_t kTitleGlow = 0x71;
+         constexpr uint32_t kSingle = 0x6F;
+         constexpr uint32_t kTogether[] = {0x70, 0x8D};
+-        ctx->fpr[2].d += kButtonBelow;
++        ctx->fpr[2].d += s_drawBelow;
+         if (which == kRing) {
+-            ctx->gpr[3] = ButtonIsOff() ? 0x50 : 0xFF;
+-            ctx->gpr[5] = s_over ? kRingTouched : kRing;
++            ctx->gpr[3] = s_drawSolid;
++            ctx->gpr[5] = s_drawLit ? kRingTouched : kRing;
+         } else if (which == kRingTouched || which == kTitle || which == kTitleGlow) {
+             return;
+         } else if (which == kSingle || which == kTogether[0] || which == kTogether[1]) {

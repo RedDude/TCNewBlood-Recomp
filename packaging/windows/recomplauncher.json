@@ -361,7 +361,7 @@
     {
       "id": "straight_to_operation",
       "label": "Straight to the operation",
-      "help": "After the briefing the operation starts at once, with the surgeon chosen the last time and its text skipped until - is pressed. The first time the game still asks for the surgeon.",
+      "help": "An episode goes straight to its operation, without the story before it or the briefing, with the surgeon chosen the last time and its text skipped until - is pressed. The first time the game still asks for the surgeon.",
       "group": "Story",
       "choices": [
         {

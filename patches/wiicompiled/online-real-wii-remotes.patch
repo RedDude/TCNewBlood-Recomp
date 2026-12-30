@@ -1,0 +1,1178 @@
+diff --git a/runtime/include/bluetooth/emulated_remote.h b/runtime/include/bluetooth/emulated_remote.h
+index 6fbcc9b..7d2f185 100644
+--- a/runtime/include/bluetooth/emulated_remote.h
++++ b/runtime/include/bluetooth/emulated_remote.h
+@@ -32,6 +32,27 @@ inline constexpr uint16_t kMinus = 0x0010;
+ inline constexpr uint16_t kHome = 0x0080;
+ } // namespace RemoteButton
+ 
++// One of the lights the remote's camera sees, in its 1024 x 768 dots; 1023, 1023 is none.
++struct IrDot {
++    int x = 1023;
++    int y = 1023;
++    bool Seen() const { return y < 768; }
++};
++// The four lights as the camera's basic mode packs them: two in five bytes, twice.
++using IrBytes = std::array<uint8_t, 10>;
++std::array<IrDot, 4> ReadIrDots(const IrBytes& bytes);
++IrBytes WriteIrDots(const std::array<IrDot, 4>& dots);
++
++// What a real Wii Remote's sensors feel (real_remote.h): the camera's lights and both accelerometers on
++// X, Y and Z, in thousandths of a g. All whole numbers, the same on every PC.
++struct RealMotion {
++    IrBytes ir{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
++    std::array<int16_t, 3> remote{0, 0, 1000};
++    std::array<int16_t, 3> nunchuk{0, 0, 1000};
++};
++// `part` out of `whole` of the way from one to the other. A light only one of them sees is where `to` has it.
++RealMotion Between(const RealMotion& from, const RealMotion& to, uint32_t part, uint32_t whole);
++
+ // What the player is doing with the emulated remote this moment.
+ struct EmulatedInput {
+     uint16_t buttons = 0;  // RemoteButton bits
+@@ -55,6 +76,10 @@ struct EmulatedInput {
+     // trauma_center_twist.h): degrees clockwise as the player sees it from behind, 0 straight. The
+     // camera sees the sensor bar's lights turn the other way, and gravity moves from Z to X.
+     float twistDegrees = 0.0f;
++    // Played with a real remote, online: `motion` is what it feels, in place of the pointer, the push and
++    // the twist above. The buttons and the stick are the same as always.
++    bool real = false;
++    RealMotion motion;
+ };
+ 
+ // A GameCube pad as Aurora's PADRead and the runtime's input bindings give it.
+diff --git a/runtime/include/bluetooth/emulated_remote_host.h b/runtime/include/bluetooth/emulated_remote_host.h
+index 1b8388d..a7ef58f 100644
+--- a/runtime/include/bluetooth/emulated_remote_host.h
++++ b/runtime/include/bluetooth/emulated_remote_host.h
+@@ -11,7 +11,8 @@ namespace Bluetooth {
+ RemoteHost& RemoteHostForThisGame();
+ 
+ // Deterministic mode (det_clock.h): both players' controls are read once, as each retrace starts the
+-// frame, and the game sees those until the next one. Real Wii Remotes do not play in this mode.
++// frame, and the game sees those until the next one. Online, a real Wii Remote on this PC is read here
++// too (real_remote.h) and its player's controls travel as the mouse's do.
+ void LatchFrameInput(uint32_t retraceCount);
+ 
+ // How the emulated remote is played, as Config.toml's [controls] mode keeps it
+@@ -24,7 +25,8 @@ void SetControlMode(ControlMode mode);
+ 
+ // Whether the emulated remote is the first player now. False while a real Wii Remote plays there:
+ // then the mouse, the keyboard and the controllers wait until no real remote is on as the game
+-// connects its first remote again.
++// connects its first remote again. Online, false while this PC's player has a real one, which takes the
++// place of the mouse whenever it is on.
+ bool EmulatedRemotePlays();
+ 
+ } // namespace Bluetooth
+diff --git b/runtime/include/bluetooth/real_remote.h b/runtime/include/bluetooth/real_remote.h
+new file mode 100644
+index 0000000..eff252d
+--- /dev/null
++++ b/runtime/include/bluetooth/real_remote.h
+@@ -0,0 +1,333 @@
++#pragma once
++
++// A real Wii Remote played online. Offline the game talks to the remote itself (wiimote_host.h), but
++// online both PCs run the same game and only each frame's controls travel (netplay.h), so there the
++// game talks to an emulated remote on both PCs, and this reads the real one in the game's place: it
++// sets the remote up as the game would (calibration, Nunchuk, IR camera) and turns what it reports into
++// an EmulatedInput with what its sensors feel (RealMotion). The emulated remote reports just that, so
++// the game's own code still finds the pointer, the twist and the push.
++//
++// Pure host code: it is given the remote's reports and gives the ones to send, so it is unit-testable.
++//
++// Un Wii Remote real en línea: en vez del juego lo lee este código, y lo que sienten su cámara y sus
++// acelerómetros viaja con los controles de cada cuadro.
++
++#include "bluetooth/emulated_remote.h"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++
++namespace Bluetooth {
++
++class RealRemote {
++public:
++    using Report = std::vector<uint8_t>;
++
++    // A remote was just attached: `player` (0..3) is the light it shows, `sensitivity` the console's
++    // setting for its camera, 1..5.
++    void Attach(size_t player, int sensitivity) {
++        *this = RealRemote{};
++        m_attached = true;
++        m_player = player;
++        m_sensitivity = std::clamp(sensitivity, 1, 5);
++    }
++    void Detach() { *this = RealRemote{}; }
++    bool Attached() const { return m_attached; }
++
++    // Whether the remote is set up and reporting: then it is what plays.
++    bool Plays(uint64_t nowUs) const {
++        return m_attached && m_reportedUs != 0 && nowUs - m_reportedUs < kSilentUs;
++    }
++
++    // The next report to send to the remote, empty when there is none. `rumble` is what the game wants:
++    // every report carries it.
++    Report Next(uint64_t nowUs, bool rumble) {
++        if (!m_attached) {
++            return {};
++        }
++        if (m_step == kDone) {
++            if (nowUs - std::max(m_reportedUs, m_sentUs) >= kSilentUs) {
++                Go(kFirst); // it stopped reporting: set it up again
++            } else if (rumble != m_rumble) {
++                m_rumble = rumble;
++                return {0x10, Flags(0x00)};
++            } else {
++                return {};
++            }
++        }
++        if (m_sentUs != 0 && m_waiting) {
++            if (nowUs - m_sentUs < kAnswerUs) {
++                return {};
++            }
++            if (++m_tries >= kMostTries) {
++                Go(m_step + 1); // it does without
++            }
++        }
++        while (!m_nunchuk && m_step >= kExtensionStart && m_step <= kExtensionCalibration) {
++            Go(m_step + 1);
++        }
++        if (m_step == kDone) {
++            m_sentUs = nowUs;
++            return {};
++        }
++        m_rumble = rumble;
++        m_sentUs = nowUs;
++        m_waiting = true;
++        return Command();
++    }
++
++    // A report from the remote (report id first).
++    void Receive(const Report& report, uint64_t nowUs) {
++        if (!m_attached || report.size() < 3) {
++            return;
++        }
++        if (report[0] >= 0x30 && report[0] != 0x3D) {
++            const uint16_t buttons = static_cast<uint16_t>(((report[1] << 8) | report[2]) & kButtons);
++            m_buttons = buttons;
++            m_pressed |= buttons;
++        }
++        switch (report[0]) {
++        case 0x20:
++            if (report.size() >= 7) ReceiveStatus((report[3] & 0x02) != 0);
++            break;
++        case 0x21:
++            if (report.size() >= 22) ReceiveMemory(report);
++            break;
++        case 0x22:
++            if (report.size() >= 5 && m_step != kDone && report[3] == Command()[0]) Answered();
++            break;
++        case 0x37:
++            if (report.size() >= 22) {
++                std::copy(report.begin(), report.begin() + m_last.size(), m_last.begin());
++                if (m_step == kDone) m_reportedUs = nowUs;
++                if (m_nunchukKnown) {
++                    m_cPressed = m_cPressed || (report[21] & 0x02) == 0;
++                    m_zPressed = m_zPressed || (report[21] & 0x01) == 0;
++                }
++            }
++            break;
++        default:
++            break;
++        }
++    }
++
++    // What the player does now. A button pressed and let go since the last call still counts as pressed.
++    // `barAbove`: the sensor bar is above this player's screen. The game is always told it is below, so
++    // that both PCs have the same setting, and the lights are moved to where that bar would be.
++    EmulatedInput Take(bool barAbove) {
++        EmulatedInput input;
++        input.real = true;
++        input.buttons = m_buttons | m_pressed;
++        m_pressed = 0;
++
++        const std::array<int, 3> raw = {(m_last[3] << 2) | ((m_last[1] >> 5) & 3),
++                                        (m_last[4] << 2) | ((m_last[2] >> 4) & 2),
++                                        (m_last[5] << 2) | ((m_last[2] >> 5) & 2)};
++        for (size_t axis = 0; axis < 3; ++axis) {
++            input.motion.remote[axis] = MilliG(raw[axis], m_zero[axis], m_oneG[axis]);
++        }
++        std::copy_n(m_last.begin() + 6, input.motion.ir.size(), input.motion.ir.begin());
++        if (barAbove) {
++            LowerTheBar(input.motion);
++        }
++
++        if (m_nunchukKnown) {
++            const uint8_t* nunchuk = &m_last[16];
++            input.stickX = Stick(nunchuk[0], m_stick[1], m_stick[2], m_stick[0]);
++            input.stickY = Stick(nunchuk[1], m_stick[4], m_stick[5], m_stick[3]);
++            for (size_t axis = 0; axis < 3; ++axis) {
++                const int value = (nunchuk[2 + axis] << 2) | ((nunchuk[5] >> (2 + 2 * axis)) & 3);
++                input.motion.nunchuk[axis] = MilliG(value, m_nunchukZero[axis], m_nunchukOneG[axis]);
++            }
++            input.c = (nunchuk[5] & 0x02) == 0 || m_cPressed;
++            input.z = (nunchuk[5] & 0x01) == 0 || m_zPressed;
++        }
++        m_cPressed = m_zPressed = false;
++        return input;
++    }
++
++private:
++    static constexpr uint16_t kButtons = 0x9F1F;
++    static constexpr uint64_t kAnswerUs = 300000;  // to answer a report before it is sent again
++    static constexpr uint64_t kSilentUs = 1000000; // without reports for this long, it does not play
++    static constexpr int kMostTries = 5;
++
++    enum Step {
++        kFirst,
++        kLight = kFirst,
++        kStatus,
++        kCalibration,
++        kExtensionStart,  // these four only with something plugged in
++        kExtensionPlain,
++        kExtensionId,
++        kExtensionCalibration,
++        kCameraClock,
++        kCamera,
++        kCameraOn,
++        kCameraBlock1,
++        kCameraBlock2,
++        kCameraMode,
++        kCameraGo,
++        kReporting,
++        kDone,
++    };
++
++    uint8_t Flags(uint8_t flags) const { return static_cast<uint8_t>(flags | (m_rumble ? 0x01 : 0x00)); }
++
++    Report Write(uint32_t address, std::vector<uint8_t> data) const {
++        Report report = {0x16, Flags(0x04), static_cast<uint8_t>(address >> 16), static_cast<uint8_t>(address >> 8),
++                         static_cast<uint8_t>(address), static_cast<uint8_t>(data.size())};
++        data.resize(16, 0);
++        report.insert(report.end(), data.begin(), data.end());
++        return report;
++    }
++    Report Read(bool registers, uint32_t address, uint8_t size) const {
++        return {0x17, Flags(registers ? 0x04 : 0x00), static_cast<uint8_t>(address >> 16),
++                static_cast<uint8_t>(address >> 8), static_cast<uint8_t>(address), 0x00, size};
++    }
++
++    // What this step sends. 0x02 asks the remote to acknowledge it; memory writes always are.
++    Report Command() const {
++        // The console's five sensitivities: the camera's two blocks.
++        static constexpr uint8_t kBlock1[5][9] = {{0x02, 0, 0, 0x71, 0x01, 0, 0x64, 0, 0xFE},
++                                                  {0x02, 0, 0, 0x71, 0x01, 0, 0x96, 0, 0xB4},
++                                                  {0x02, 0, 0, 0x71, 0x01, 0, 0xAA, 0, 0x64},
++                                                  {0x02, 0, 0, 0x71, 0x01, 0, 0xC8, 0, 0x36},
++                                                  {0x07, 0, 0, 0x71, 0x01, 0, 0x72, 0, 0x20}};
++        static constexpr uint8_t kBlock2[5][2] = {{0xFD, 0x05}, {0xB3, 0x04}, {0x63, 0x03}, {0x35, 0x03}, {0x1F, 0x03}};
++        const auto& block1 = kBlock1[m_sensitivity - 1];
++        const auto& block2 = kBlock2[m_sensitivity - 1];
++        switch (m_step) {
++        case kLight: return {0x11, Flags(static_cast<uint8_t>((0x10 << m_player) | 0x02))};
++        case kStatus: return {0x15, Flags(0x00)};
++        case kCalibration: return Read(false, 0x0016, 10);
++        case kExtensionStart: return Write(0xA400F0, {0x55});
++        case kExtensionPlain: return Write(0xA400FB, {0x00});
++        case kExtensionId: return Read(true, 0xA400FA, 6);
++        case kExtensionCalibration: return Read(true, 0xA40020, 16);
++        case kCameraClock: return {0x13, Flags(0x06)};
++        case kCamera: return {0x1A, Flags(0x06)};
++        case kCameraOn: return Write(0xB00030, {0x01});
++        case kCameraBlock1: return Write(0xB00000, {std::begin(block1), std::end(block1)});
++        case kCameraBlock2: return Write(0xB0001A, {std::begin(block2), std::end(block2)});
++        case kCameraMode: return Write(0xB00033, {0x01});
++        case kCameraGo: return Write(0xB00030, {0x08});
++        default: return {0x12, Flags(0x06), 0x37}; // all the time: buttons, accelerometer, camera, Nunchuk
++        }
++    }
++
++    void Go(int step) {
++        m_step = std::min<int>(step, kDone);
++        m_waiting = false;
++        m_tries = 0;
++    }
++    void Answered() {
++        if (m_waiting) Go(m_step + 1);
++    }
++
++    void ReceiveStatus(bool extension) {
++        const bool changed = extension != m_nunchuk;
++        m_nunchuk = extension;
++        if (!extension) m_nunchukKnown = false;
++        if (m_step == kStatus) {
++            Answered();
++        } else if (changed && m_step > kStatus) {
++            m_nunchukKnown = false;
++            Go(kExtensionStart); // plugged in or pulled out
++        } else if (m_step == kDone) {
++            Go(kReporting); // a status report stops the others until the mode is set again
++        }
++    }
++
++    void ReceiveMemory(const Report& report) {
++        const uint8_t low = report[5];
++        const bool good = (report[3] & 0x0F) == 0;
++        const uint8_t* data = &report[6];
++        if (m_step == kCalibration && low == 0x16) {
++            if (good) {
++                for (size_t axis = 0; axis < 3; ++axis) {
++                    const int shift = static_cast<int>(4 - 2 * axis);
++                    const int zero = (data[axis] << 2) | ((data[3] >> shift) & 3);
++                    const int oneG = (data[4 + axis] << 2) | ((data[7] >> shift) & 3);
++                    if (oneG - zero >= kLeastG) m_zero[axis] = zero, m_oneG[axis] = oneG;
++                }
++            }
++            Answered();
++        } else if (m_step == kExtensionId && low == 0xFA) {
++            m_nunchukKnown = good && data[2] == 0xA4 && data[3] == 0x20 && data[4] == 0x00 && data[5] == 0x00;
++            Answered();
++        } else if (m_step == kExtensionCalibration && low == 0x20) {
++            if (good) {
++                for (size_t axis = 0; axis < 3; ++axis) {
++                    const int zero = data[axis] << 2, oneG = data[4 + axis] << 2;
++                    if (oneG - zero >= kLeastG) m_nunchukZero[axis] = zero, m_nunchukOneG[axis] = oneG;
++                }
++                for (size_t axis = 0; axis < 6; axis += 3) { // most, least, middle
++                    const int most = data[8 + axis], least = data[9 + axis], middle = data[10 + axis];
++                    if (most - middle >= kLeastStick && middle - least >= kLeastStick) {
++                        m_stick[axis] = most, m_stick[axis + 1] = least, m_stick[axis + 2] = middle;
++                    }
++                }
++            }
++            Answered();
++        }
++    }
++
++    static int16_t MilliG(int value, int zero, int oneG) {
++        return static_cast<int16_t>(std::clamp((value - zero) * 1000 / (oneG - zero), -8000, 8000));
++    }
++    static float Stick(int value, int least, int middle, int most) {
++        const float reach = static_cast<float>(value >= middle ? most - middle : middle - least);
++        return std::clamp(static_cast<float>(value - middle) / reach, -1.0f, 1.0f);
++    }
++
++    // The game's KPAD takes the lights 0.2 of the camera's half width (512) lower than the middle of the
++    // screen for a bar below it, and as much higher for one above (New Blood 0x801ECFF4). Down is the
++    // player's, so for a remote turned in the hand it turns too.
++    static void LowerTheBar(RealMotion& motion) {
++        constexpr float kBetween = 0.4f * 512.0f;
++        const float x = motion.remote[0], z = motion.remote[2];
++        const float length = std::sqrt(x * x + z * z);
++        const float s = length > 300.0f ? x / length : 0.0f;
++        const float c = length > 300.0f ? z / length : 1.0f;
++        std::array<IrDot, 4> dots = ReadIrDots(motion.ir);
++        for (IrDot& dot : dots) {
++            if (!dot.Seen()) continue;
++            dot.x += static_cast<int>(std::lround(s * kBetween));
++            dot.y -= static_cast<int>(std::lround(c * kBetween));
++            if (dot.x < 0 || dot.x > 1023 || dot.y < 0 || dot.y > 767) dot = {};
++        }
++        motion.ir = WriteIrDots(dots);
++    }
++
++    static constexpr int kLeastG = 40;     // less than this between 0 and 1 g is no calibration
++    static constexpr int kLeastStick = 32; // the same for the stick
++
++    bool m_attached = false;
++    size_t m_player = 0;
++    int m_sensitivity = 3;
++    int m_step = kFirst;
++    bool m_waiting = false;
++    int m_tries = 0;
++    uint64_t m_sentUs = 0;
++    uint64_t m_reportedUs = 0;
++    bool m_rumble = false;
++    bool m_nunchuk = false;      // something is plugged in
++    bool m_nunchukKnown = false; // and it is a Nunchuk
++    uint16_t m_buttons = 0;
++    uint16_t m_pressed = 0;
++    bool m_cPressed = false;
++    bool m_zPressed = false;
++    std::array<int, 3> m_zero{512, 512, 512};
++    std::array<int, 3> m_oneG{616, 616, 616};
++    std::array<int, 3> m_nunchukZero{512, 512, 512};
++    std::array<int, 3> m_nunchukOneG{716, 716, 716};
++    std::array<int, 6> m_stick{0xE0, 0x20, 0x80, 0xE0, 0x20, 0x80};
++    std::array<uint8_t, 22> m_last{};
++};
++
++} // namespace Bluetooth
+diff --git a/runtime/src/hle/bluetooth/bt_sysconf.cpp b/runtime/src/hle/bluetooth/bt_sysconf.cpp
+index 1c3f01f..edd81d3 100644
+--- a/runtime/src/hle/bluetooth/bt_sysconf.cpp
++++ b/runtime/src/hle/bluetooth/bt_sysconf.cpp
+@@ -1,9 +1,12 @@
+ // SYSCONF items behind the Wii Remote stack. The runtime never parses a
+ // SYSCONF (SCCheckStatus is HLE'd), so these accessors serve the Bluetooth items
+ // directly: BT.DINF registers the four virtual remotes of the emulated
+-// controller, and the console settings come from Config.toml.
++// controller, and the console settings come from Config.toml. In deterministic mode (det_clock.h) the
++// game keeps them in memory that must be the same on both PCs, so it is told the console's defaults, and
++// each player's own settings are used where their real remote is read (emulated_remote_host.cpp).
+ 
+ #include "bluetooth/bt_controller.h"
++#include "det_clock.h"
+ #include "hle_stubs.h"
+ #include "memory.h"
+ #include "runtime_config.h"
+@@ -86,19 +89,19 @@ extern "C" void SCSetBtCmpDevInfoArray_HLE(CpuContext* ctx) {
+ PPC_NATIVE_OVERRIDE_VOID(801B1EF4, SCSetBtCmpDevInfoArray_HLE, (CpuContext* ctx), (ctx));
+ 
+ extern "C" void SCGetBtDpdSensibility_HLE(CpuContext* ctx) {
+-    BluetoothSysconf::SetReturn(ctx, static_cast<uint32_t>(std::clamp(RuntimeConfigFile::WiiIrSensitivity(), 1, 5)));
++    BluetoothSysconf::SetReturn(ctx, DetClock::Enabled() ? 3u : static_cast<uint32_t>(std::clamp(RuntimeConfigFile::WiiIrSensitivity(), 1, 5)));
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801B1F00, SCGetBtDpdSensibility_HLE, (CpuContext* ctx), (ctx));
+ 
+ extern "C" void SCGetWpadMotorMode_HLE(CpuContext* ctx) {
+-    BluetoothSysconf::SetReturn(ctx, RuntimeConfigFile::WiiRumbleEnabled() ? 1u : 0u);
++    BluetoothSysconf::SetReturn(ctx, DetClock::Enabled() || RuntimeConfigFile::WiiRumbleEnabled() ? 1u : 0u);
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801B1F68, SCGetWpadMotorMode_HLE, (CpuContext* ctx), (ctx));
+ 
+ // The Home Menu's vibration switch, saved by WPADSaveConfig.
+ extern "C" void SCSetWpadMotorMode_HLE(CpuContext* ctx) {
+     const bool enabled = (ctx->gpr[3] & 0xFF) == 1;
+-    if (enabled != RuntimeConfigFile::WiiRumbleEnabled()) {
++    if (!DetClock::Enabled() && enabled != RuntimeConfigFile::WiiRumbleEnabled()) {
+         RuntimeConfigFile::SetWiiRumbleEnabled(enabled);
+     }
+     BluetoothSysconf::SetReturn(ctx, 1);
+@@ -106,19 +109,19 @@ extern "C" void SCSetWpadMotorMode_HLE(CpuContext* ctx) {
+ PPC_NATIVE_OVERRIDE_VOID(801B1FBC, SCSetWpadMotorMode_HLE, (CpuContext* ctx), (ctx));
+ 
+ extern "C" void SCGetWpadSensorBarPosition_HLE(CpuContext* ctx) {
+-    BluetoothSysconf::SetReturn(ctx, RuntimeConfigFile::WiiSensorBarAbove() ? 1u : 0u);
++    BluetoothSysconf::SetReturn(ctx, !DetClock::Enabled() && RuntimeConfigFile::WiiSensorBarAbove() ? 1u : 0u);
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801B1FC4, SCGetWpadSensorBarPosition_HLE, (CpuContext* ctx), (ctx));
+ 
+ extern "C" void SCGetWpadSpeakerVolume_HLE(CpuContext* ctx) {
+-    BluetoothSysconf::SetReturn(ctx, static_cast<uint32_t>(std::clamp(RuntimeConfigFile::WiiSpeakerVolume(), 0, 0x7F)));
++    BluetoothSysconf::SetReturn(ctx, DetClock::Enabled() ? 0x59u : static_cast<uint32_t>(std::clamp(RuntimeConfigFile::WiiSpeakerVolume(), 0, 0x7F)));
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801B2018, SCGetWpadSpeakerVolume_HLE, (CpuContext* ctx), (ctx));
+ 
+ // The Home Menu's speaker volume, saved by WPADSaveConfig.
+ extern "C" void SCSetWpadSpeakerVolume_HLE(CpuContext* ctx) {
+     const int32_t volume = std::min<int32_t>(static_cast<int32_t>(ctx->gpr[3] & 0xFF), 0x7F);
+-    if (volume != RuntimeConfigFile::WiiSpeakerVolume()) {
++    if (!DetClock::Enabled() && volume != RuntimeConfigFile::WiiSpeakerVolume()) {
+         RuntimeConfigFile::SetWiiSpeakerVolume(volume);
+     }
+     BluetoothSysconf::SetReturn(ctx, 1);
+diff --git a/runtime/src/hle/bluetooth/emulated_remote.cpp b/runtime/src/hle/bluetooth/emulated_remote.cpp
+index 2df47bd..838415e 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ 
+ namespace Bluetooth {
+@@ -100,8 +101,65 @@ uint8_t AccelerometerByte(uint8_t zero, uint8_t oneG, float g) {
+     return static_cast<uint8_t>(std::clamp(value, 0L, 255L));
+ }
+ 
++// The same for a real remote's thousandths of a g, with the two low bits the accelerometers also have.
++int AccelerometerTenBits(uint8_t zero, uint8_t oneG, int milliG) {
++    return std::clamp(zero * 4 + milliG * (oneG - zero) * 4 / 1000, 0, 1023);
++}
++
+ } // namespace
+ 
++std::array<IrDot, 4> ReadIrDots(const IrBytes& bytes) {
++    std::array<IrDot, 4> dots;
++    for (size_t pair = 0; pair < 2; ++pair) {
++        const uint8_t* b = &bytes[pair * 5];
++        dots[pair * 2] = {b[0] | ((b[2] >> 4) & 3) << 8, b[1] | ((b[2] >> 6) & 3) << 8};
++        dots[pair * 2 + 1] = {b[3] | (b[2] & 3) << 8, b[4] | ((b[2] >> 2) & 3) << 8};
++    }
++    return dots;
++}
++
++IrBytes WriteIrDots(const std::array<IrDot, 4>& dots) {
++    IrBytes bytes{};
++    for (size_t pair = 0; pair < 2; ++pair) {
++        const IrDot& a = dots[pair * 2];
++        const IrDot& b = dots[pair * 2 + 1];
++        uint8_t* out = &bytes[pair * 5];
++        out[0] = static_cast<uint8_t>(a.x);
++        out[1] = static_cast<uint8_t>(a.y);
++        out[2] = static_cast<uint8_t>(((a.y >> 8) & 3) << 6 | ((a.x >> 8) & 3) << 4 | ((b.y >> 8) & 3) << 2 |
++                                      ((b.x >> 8) & 3));
++        out[3] = static_cast<uint8_t>(b.x);
++        out[4] = static_cast<uint8_t>(b.y);
++    }
++    return bytes;
++}
++
++RealMotion Between(const RealMotion& from, const RealMotion& to, uint32_t part, uint32_t whole) {
++    if (whole == 0 || part >= whole) {
++        return to;
++    }
++    const auto between = [&](int a, int b) {
++        return a + (b - a) * static_cast<int>(part) / static_cast<int>(whole);
++    };
++    RealMotion motion = to;
++    for (size_t axis = 0; axis < 3; ++axis) {
++        motion.remote[axis] = static_cast<int16_t>(between(from.remote[axis], to.remote[axis]));
++        motion.nunchuk[axis] = static_cast<int16_t>(between(from.nunchuk[axis], to.nunchuk[axis]));
++    }
++    // Further apart than a hand moves in a frame, it is another light in the same place of the list.
++    constexpr int kSameLight = 200;
++    const std::array<IrDot, 4> before = ReadIrDots(from.ir);
++    std::array<IrDot, 4> dots = ReadIrDots(to.ir);
++    for (size_t i = 0; i < dots.size(); ++i) {
++        if (before[i].Seen() && dots[i].Seen() && std::abs(before[i].x - dots[i].x) < kSameLight &&
++            std::abs(before[i].y - dots[i].y) < kSameLight) {
++            dots[i] = {between(before[i].x, dots[i].x), between(before[i].y, dots[i].y)};
++        }
++    }
++    motion.ir = WriteIrDots(dots);
++    return motion;
++}
++
+ EmulatedInput MapGameCubePad(const GameCubePad& pad) {
+     // PAD_* bits of dolphin/pad.h.
+     constexpr uint16_t kPadLeft = 0x0001, kPadRight = 0x0002, kPadDown = 0x0004, kPadUp = 0x0008;
+@@ -446,6 +504,16 @@ void EmulatedRemote::AppendButtons(std::vector<uint8_t>& out) const {
+ }
+ 
+ void EmulatedRemote::AppendAccelerometer(std::vector<uint8_t>& out) const {
++    if (m_input.real) {
++        const int x = AccelerometerTenBits(kAccelZero, kRemoteOneG, m_input.motion.remote[0]);
++        const int y = AccelerometerTenBits(kAccelZero, kRemoteOneG, m_input.motion.remote[1]);
++        const int z = AccelerometerTenBits(kAccelZero, kRemoteOneG, m_input.motion.remote[2]);
++        // The low bits go in the two button bytes, which every report with an accelerometer starts with.
++        out[1] |= static_cast<uint8_t>((x & 3) << 5);
++        out[2] |= static_cast<uint8_t>(((y >> 1) & 1) << 5 | ((z >> 1) & 1) << 6);
++        out.insert(out.end(), {static_cast<uint8_t>(x >> 2), static_cast<uint8_t>(y >> 2), static_cast<uint8_t>(z >> 2)});
++        return;
++    }
+     // Held still, pointing at the screen: 1 g on Z. A push toward the screen is on Y (forward is -Y).
+     // Turned clockwise in the hand, the remote's left side (+X) comes up, so gravity moves from Z to
+     // +X. The low bits in the button bytes stay 0.
+@@ -456,13 +524,11 @@ void EmulatedRemote::AppendAccelerometer(std::vector<uint8_t>& out) const {
+ }
+ 
+ void EmulatedRemote::AppendIr(std::vector<uint8_t>& out, size_t bytes) const {
+-    const bool on = m_irClock && m_irCamera && m_input.pointerValid;
+-    struct Dot {
+-        int x;
+-        int y;
+-    };
+-    std::array<std::optional<Dot>, 4> dots{};
+-    if (on) {
++    const bool camera = m_irClock && m_irCamera;
++    std::array<IrDot, 4> dots{};
++    if (camera && m_input.real) {
++        dots = ReadIrDots(m_input.motion.ir);
++    } else if (camera && m_input.pointerValid) {
+         // Where the two lights are from the camera's middle, for a remote held straight.
+         const float centerX = -m_input.pointerX * kCameraReachX;
+         const float centerY = -m_input.pointerY * kCameraReachY;
+@@ -480,8 +546,8 @@ void EmulatedRemote::AppendIr(std::vector<uint8_t>& out, size_t bytes) const {
+         const auto place = [&](float x, float y) {
+             const float turnedX = c * x + s * y;
+             const float turnedY = -s * x + c * y;
+-            return Dot{ClampCamera(kCameraCenterX + static_cast<int>(std::lround(turnedX)), 1023),
+-                       ClampCamera(kCameraCenterY + static_cast<int>(std::lround(mirrorY ? -turnedY : turnedY)), 767)};
++            return IrDot{ClampCamera(kCameraCenterX + static_cast<int>(std::lround(turnedX)), 1023),
++                         ClampCamera(kCameraCenterY + static_cast<int>(std::lround(mirrorY ? -turnedY : turnedY)), 767)};
+         };
+         dots[0] = place(centerX - halfDistance, centerY);
+         dots[1] = place(centerX + halfDistance, centerY);
+@@ -489,29 +555,18 @@ void EmulatedRemote::AppendIr(std::vector<uint8_t>& out, size_t bytes) const {
+     if (bytes == 12) {
+         // Extended: three bytes a dot, with its size.
+         for (const auto& dot : dots) {
+-            if (!dot) {
++            if (!dot.Seen()) {
+                 out.insert(out.end(), {0xFF, 0xFF, 0xFF});
+                 continue;
+             }
+-            out.push_back(static_cast<uint8_t>(dot->x));
+-            out.push_back(static_cast<uint8_t>(dot->y));
+-            out.push_back(static_cast<uint8_t>(((dot->y >> 8) & 3) << 6 | ((dot->x >> 8) & 3) << 4 | kDotSize));
++            out.push_back(static_cast<uint8_t>(dot.x));
++            out.push_back(static_cast<uint8_t>(dot.y));
++            out.push_back(static_cast<uint8_t>(((dot.y >> 8) & 3) << 6 | ((dot.x >> 8) & 3) << 4 | kDotSize));
+         }
+         return;
+     }
+-    // Basic: two dots in five bytes, twice.
+-    for (size_t pair = 0; pair < 2; ++pair) {
+-        const auto& a = dots[pair * 2];
+-        const auto& b = dots[pair * 2 + 1];
+-        const int ax = a ? a->x : 0x3FF, ay = a ? a->y : 0x3FF;
+-        const int bx = b ? b->x : 0x3FF, by = b ? b->y : 0x3FF;
+-        out.push_back(static_cast<uint8_t>(ax));
+-        out.push_back(static_cast<uint8_t>(ay));
+-        out.push_back(static_cast<uint8_t>(((ay >> 8) & 3) << 6 | ((ax >> 8) & 3) << 4 | ((by >> 8) & 3) << 2 |
+-                                           ((bx >> 8) & 3)));
+-        out.push_back(static_cast<uint8_t>(bx));
+-        out.push_back(static_cast<uint8_t>(by));
+-    }
++    const IrBytes basic = WriteIrDots(dots);
++    out.insert(out.end(), basic.begin(), basic.end());
+ }
+ 
+ void EmulatedRemote::AppendExtension(std::vector<uint8_t>& out, size_t bytes) const {
+@@ -524,6 +579,13 @@ void EmulatedRemote::AppendExtension(std::vector<uint8_t>& out, size_t bytes) co
+         kNunchukOneG,
+         static_cast<uint8_t>((m_input.c ? 0x00 : 0x02) | (m_input.z ? 0x00 : 0x01)),
+     };
++    if (m_input.real) {
++        for (size_t axis = 0; axis < 3; ++axis) {
++            const int value = AccelerometerTenBits(kAccelZero, kNunchukOneG, m_input.motion.nunchuk[axis]);
++            nunchuk[2 + axis] = static_cast<uint8_t>(value >> 2);
++            nunchuk[5] |= static_cast<uint8_t>((value & 3) << (2 + 2 * axis));
++        }
++    }
+     if (ExtensionEncrypted()) {
+         std::array<uint8_t, 16> key{};
+         std::copy(m_extension.begin() + 0x40, m_extension.begin() + 0x50, key.begin());
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index c58151e..eff56ba 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "bluetooth/emulated_remote.h"
+ #include "bluetooth/netplay.h"
++#include "bluetooth/real_remote.h"
+ #include "bluetooth/test_bot.h"
+ #include "bluetooth/test_bot_eyes.h"
+ #include "controller_button_names.h"
+@@ -40,6 +41,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <map>
++#include <utility>
+ 
+ namespace Bluetooth {
+ namespace {
+@@ -877,9 +879,95 @@ bool SecondPlayerReady() {
+ struct FrameControls {
+     bool twoPlayers = false;
+     std::array<EmulatedInput, kEmulatedSlots> input;
++    std::array<EmulatedInput, kEmulatedSlots> before;  // the last frame's
++    uint64_t startedUs = 0;
+ };
+ FrameControls g_frame;
+ 
++// The real Wii Remote of this PC's player, online. The game does not have it (Host::Emulates), so this
++// tells its driver (wiimote_host.h) that it is connected, sets it up and reads it. Real time, not the
++// game's: nothing here reaches the game but what Netplay::Exchange takes to both PCs.
++class OnlineRemote {
++public:
++    // Whether it plays on this frame, and with what.
++    bool Read(EmulatedInput& input) {
++        RemoteHost& host = Wiimote::Host();
++        const uint64_t now = RealUs();
++        if (m_slot < kRemoteSlots && !host.IsAttached(m_slot)) {
++            // It went off, or was let go in the settings: another one can take its place.
++            host.OnLinkStateChanged(m_slot, LinkState::Down);
++            m_remote.Detach();
++            m_slot = kRemoteSlots;
++            RT_LOG(RT_TAG_HLE) << "Online: the Wii Remote is off, so the mouse plays" << std::endl;
++        }
++        for (size_t slot = 0; m_slot == kRemoteSlots && slot < kRemoteSlots; ++slot) {
++            if (host.IsAttached(slot)) {
++                m_slot = slot;
++                m_remote.Attach(Netplay::LocalPlayer(), RuntimeConfigFile::WiiIrSensitivity());
++                host.OnLinkStateChanged(slot, LinkState::Ready);
++            }
++        }
++        if (m_slot == kRemoteSlots) {
++            return Playing(false);
++        }
++        std::vector<uint8_t> report;
++        while (host.PopInputReport(m_slot, report)) {
++            m_remote.Receive(report, now);
++        }
++        report = m_remote.Next(now, m_rumble && RuntimeConfigFile::WiiRumbleEnabled());
++        if (!report.empty()) {
++            host.SendOutputReport(m_slot, report.data(), report.size());
++        }
++        if (!Playing(m_remote.Plays(now))) {
++            return false;
++        }
++        input = m_remote.Take(RuntimeConfigFile::WiiSensorBarAbove());
++        if (InputBindings::InputBlocked()) {
++            input = {};  // the settings overlay owns the controls
++        }
++        return true;
++    }
++    void SetRumble(bool rumble) { m_rumble = rumble; }
++    bool Plays() const { return m_plays.load(std::memory_order_relaxed); }
++
++private:
++    static uint64_t RealUs() {
++        using namespace std::chrono;
++        return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
++    }
++    bool Playing(bool plays) {
++        if (m_plays.exchange(plays, std::memory_order_relaxed) != plays && plays) {
++            RT_LOG(RT_TAG_HLE) << "Online: player " << Netplay::LocalPlayer() + 1 << " plays with a real Wii Remote"
++                               << std::endl;
++        }
++        return plays;
++    }
++
++    RealRemote m_remote;
++    size_t m_slot = kRemoteSlots;
++    bool m_rumble = false;
++    std::atomic_bool m_plays{false};  // the settings overlay asks
++};
++OnlineRemote g_onlineRemote;
++
++// Diagnostics (NB_NET_AS_REMOTE=1): what a script or the bot does, played as if with a real Wii Remote. An
++// emulated remote takes the place of the real one, and real_remote.h sets it up and reads it.
++EmulatedInput AsRealRemote(const EmulatedInput& input, uint32_t retrace) {
++    static EmulatedRemote s_physical;
++    static RealRemote s_reader;
++    const uint64_t now = (uint64_t{retrace} + 1) * 16683;
++    if (!s_reader.Attached()) s_reader.Attach(Netplay::LocalPlayer(), 3);
++    const std::vector<uint8_t> asked = s_reader.Next(now, false);
++    if (!asked.empty()) s_physical.HandleOutputReport(asked.data(), asked.size());
++    s_physical.SetInput(input);
++    std::vector<uint8_t> report;
++    for (int i = 0; i < 32 && s_physical.PopInputReport(report, now); ++i) s_reader.Receive(report, now);
++    if (!s_reader.Plays(now)) return input;
++    static bool s_said = false;
++    if (!std::exchange(s_said, true)) std::fprintf(stderr, "[net] this player is played as with a real Wii Remote\n");
++    return s_reader.Take(RuntimeConfigFile::WiiSensorBarAbove());
++}
++
+ // One player's controls for the frame, from a pointer on the 640x480 picture, the letters of what is held
+ // (A B Z C +, P and p: both controllers speeding up toward the screen and stopping, trauma_center_push.h,
+ // t and T: the remote turned 10 degrees in the hand for each, trauma_center_twist.h) and the Nunchuk's
+@@ -1064,7 +1152,7 @@ public:
+ 
+     bool PopInputReport(size_t slot, std::vector<uint8_t>& report) override {
+         if (!Emulates(slot)) {
+-            return m_real.PopInputReport(slot, report);
++            return !DetClock::Enabled() && m_real.PopInputReport(slot, report);
+         }
+         const uint64_t now = NowUs();
+         m_players[slot].remote.SetInput(Sample(slot, now));
+@@ -1073,9 +1161,13 @@ public:
+ 
+     void SendOutputReport(size_t slot, const uint8_t* report, size_t size) override {
+         if (!Emulates(slot)) {
+-            m_real.SendOutputReport(slot, report, size);
++            if (!DetClock::Enabled()) m_real.SendOutputReport(slot, report, size);
+             return;
+         }
++        if (Netplay::Enabled() && slot == Netplay::LocalPlayer() && size >= 2) {
++            // Every report says whether the remote rumbles: this player's real one does.
++            g_onlineRemote.SetRumble((report[1] & 0x01) != 0);
++        }
+         const uint8_t mode = m_players[slot].remote.ReportingMode();
+         const bool camera = m_players[slot].remote.IrCameraOn();
+         m_players[slot].remote.HandleOutputReport(report, size);
+@@ -1090,7 +1182,8 @@ public:
+ 
+     void OnLinkStateChanged(size_t slot, LinkState state) override {
+         if (!Emulates(slot)) {
+-            m_real.OnLinkStateChanged(slot, state);
++            // Online the real remotes are g_onlineRemote's, not the game's.
++            if (!DetClock::Enabled()) m_real.OnLinkStateChanged(slot, state);
+             return;
+         }
+         if (state == LinkState::Ready && m_players[slot].link != LinkState::Ready) {
+@@ -1104,7 +1197,7 @@ public:
+ 
+     void OnGuestDisconnect(size_t slot) override {
+         if (!Emulates(slot)) {
+-            m_real.OnGuestDisconnect(slot);
++            if (!DetClock::Enabled()) m_real.OnGuestDisconnect(slot);
+             return;
+         }
+         m_players[slot].releasedByGame = true;
+@@ -1149,6 +1242,13 @@ private:
+             const float nearer = player.input.nearer;
+             player.input = g_frame.input[slot];
+             player.input.nearer = std::clamp(player.input.nearer, nearer - most, nearer + most);
++            if (player.input.real && g_frame.before[slot].real) {
++                // The same for a real remote: from where the last frame had it to where this one does.
++                constexpr uint32_t kFrameUs = 16683;
++                const uint64_t since = now > g_frame.startedUs ? now - g_frame.startedUs : 0;
++                player.input.motion = Between(g_frame.before[slot].motion, player.input.motion,
++                                              static_cast<uint32_t>(std::min<uint64_t>(since, kFrameUs)), kFrameUs);
++            }
+             player.sampledUs = now;
+             return player.input;
+         }
+@@ -1196,10 +1296,15 @@ void SetControlMode(ControlMode mode) {
+ void LatchFrameInput(uint32_t retraceCount) {
+     static const bool s_two = TraumaCenterDisc::NewBlood();
+     g_frame.twoPlayers = s_two;
++    g_frame.before = g_frame.input;
++    g_frame.startedUs = NowUs();
+     if (Netplay::Enabled()) {
+         // A script or the bot can be this PC's player too; only their controls go to the other PC.
+         const size_t player = Netplay::LocalPlayer();
+-        if (!ScriptedFrame(retraceCount) && !BotFrame(retraceCount)) {
++        if (ScriptedFrame(retraceCount) || BotFrame(retraceCount)) {
++            static const bool s_asRemote = std::getenv("NB_NET_AS_REMOTE") != nullptr;
++            if (s_asRemote) g_frame.input[player] = AsRealRemote(g_frame.input[player], retraceCount);
++        } else if (!g_onlineRemote.Read(g_frame.input[player])) {
+             g_frame.input[player] = ReadControls(player);
+         }
+         g_frame.input = Netplay::Exchange(retraceCount, g_frame.input[player]);
+@@ -1216,6 +1321,9 @@ RemoteHost& RemoteHostForThisGame() {
+ }
+ 
+ bool EmulatedRemotePlays() {
++    if (Netplay::Enabled()) {
++        return !g_onlineRemote.Plays();
++    }
+     return static_cast<const Host&>(RemoteHostForThisGame()).EmulatesFirstSlot();
+ }
+ 
+diff --git a/runtime/src/hle/bluetooth/netplay.cpp b/runtime/src/hle/bluetooth/netplay.cpp
+index 21c896c..2d86364 100644
+--- a/runtime/src/hle/bluetooth/netplay.cpp
++++ b/runtime/src/hle/bluetooth/netplay.cpp
+@@ -30,6 +30,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <iterator>
+ #include <string>
+ 
+ namespace Netplay {
+@@ -47,7 +48,7 @@ constexpr Socket kNoSocket = -1;
+ #endif
+ 
+ constexpr uint32_t kMagic = 0x4E42434Eu;
+-constexpr uint32_t kVersion = 1;
++constexpr uint32_t kVersion = 2;
+ constexpr uint32_t kMostDelay = 30;
+ // The two are never more than twice the delay apart, so a ring this long holds all that matters.
+ constexpr uint32_t kRing = 128;
+@@ -60,10 +61,20 @@ constexpr auto kGone = std::chrono::seconds(10);           // once playing
+ struct Entry {
+     uint32_t memory; // fingerprint of a piece of the game's memory when these controls were read
+     uint16_t buttons;
+-    uint8_t flags; // 1 pointerValid, 2 c, 4 z
++    uint8_t flags; // 1 pointerValid, 2 c, 4 z, 8 a real Wii Remote
+     uint8_t zero;
++    uint8_t played[28]; // FromControls, or FromRemote for a real Wii Remote
++};
++struct FromControls {
+     float pointerX, pointerY, stickX, stickY, pushG, nearer, twistDegrees;
+ };
++struct FromRemote {
++    int16_t remote[3], nunchuk[3]; // thousandths of a g
++    uint8_t ir[10];
++    int8_t stickX, stickY;         // -127..127
++    uint8_t zero[4];
++};
++static_assert(sizeof(FromControls) == sizeof(Entry::played) && sizeof(FromRemote) == sizeof(Entry::played));
+ struct Packet {
+     uint32_t magic, version;
+     uint8_t player, delay, controlMode, count;
+@@ -103,9 +114,25 @@ const char* Setting() {
+ }
+ 
+ Entry Pack(const EmulatedInput& input, uint32_t memory) {
+-    const auto flags = static_cast<uint8_t>((input.pointerValid ? 1 : 0) | (input.c ? 2 : 0) | (input.z ? 4 : 0));
+-    return {memory,       input.buttons, flags,       0,            input.pointerX,     input.pointerY,
+-            input.stickX, input.stickY,  input.pushG, input.nearer, input.twistDegrees};
++    Entry entry{};
++    entry.memory = memory;
++    entry.buttons = input.buttons;
++    entry.flags = static_cast<uint8_t>((input.pointerValid ? 1 : 0) | (input.c ? 2 : 0) | (input.z ? 4 : 0) |
++                                       (input.real ? 8 : 0));
++    if (input.real) {
++        FromRemote played{};
++        std::copy(input.motion.remote.begin(), input.motion.remote.end(), played.remote);
++        std::copy(input.motion.nunchuk.begin(), input.motion.nunchuk.end(), played.nunchuk);
++        std::copy(input.motion.ir.begin(), input.motion.ir.end(), played.ir);
++        played.stickX = static_cast<int8_t>(std::clamp(input.stickX, -1.0f, 1.0f) * 127.0f);
++        played.stickY = static_cast<int8_t>(std::clamp(input.stickY, -1.0f, 1.0f) * 127.0f);
++        std::memcpy(entry.played, &played, sizeof(played));
++    } else {
++        const FromControls played{input.pointerX, input.pointerY, input.stickX,      input.stickY,
++                                  input.pushG,    input.nearer,   input.twistDegrees};
++        std::memcpy(entry.played, &played, sizeof(played));
++    }
++    return entry;
+ }
+ 
+ EmulatedInput Unpack(const Entry& entry) {
+@@ -120,13 +147,27 @@ EmulatedInput Unpack(const Entry& entry) {
+     input.pointerValid = (entry.flags & 1) != 0;
+     input.c = (entry.flags & 2) != 0;
+     input.z = (entry.flags & 4) != 0;
+-    input.pointerX = clean(entry.pointerX, 16.0f);
+-    input.pointerY = clean(entry.pointerY, 16.0f);
+-    input.stickX = clean(entry.stickX, 1.0f);
+-    input.stickY = clean(entry.stickY, 1.0f);
+-    input.pushG = clean(entry.pushG, 16.0f);
+-    input.nearer = clean(entry.nearer, 1.0f);
+-    input.twistDegrees = clean(entry.twistDegrees, 360.0f);
++    if ((entry.flags & 8) != 0) {
++        FromRemote played;
++        std::memcpy(&played, entry.played, sizeof(played));
++        const auto most = [](int16_t milliG) { return std::clamp<int16_t>(milliG, -8000, 8000); };
++        input.real = true;
++        std::transform(std::begin(played.remote), std::end(played.remote), input.motion.remote.begin(), most);
++        std::transform(std::begin(played.nunchuk), std::end(played.nunchuk), input.motion.nunchuk.begin(), most);
++        std::copy(std::begin(played.ir), std::end(played.ir), input.motion.ir.begin());
++        input.stickX = std::max(played.stickX / 127.0f, -1.0f);
++        input.stickY = std::max(played.stickY / 127.0f, -1.0f);
++        return input;
++    }
++    FromControls played;
++    std::memcpy(&played, entry.played, sizeof(played));
++    input.pointerX = clean(played.pointerX, 16.0f);
++    input.pointerY = clean(played.pointerY, 16.0f);
++    input.stickX = clean(played.stickX, 1.0f);
++    input.stickY = clean(played.stickY, 1.0f);
++    input.pushG = clean(played.pushG, 16.0f);
++    input.nearer = clean(played.nearer, 1.0f);
++    input.twistDegrees = clean(played.twistDegrees, 360.0f);
+     return input;
+ }
+ 
+diff --git a/runtime/src/hle/game_mods/new_blood_control_texts.cpp b/runtime/src/hle/game_mods/new_blood_control_texts.cpp
+index 7c7c129..becc81f 100644
+--- a/runtime/src/hle/game_mods/new_blood_control_texts.cpp
++++ b/runtime/src/hle/game_mods/new_blood_control_texts.cpp
+@@ -22,6 +22,7 @@
+ // cinco idiomas. Con un Wii Remote real conectado se quedan los originales.
+ 
+ #include "bluetooth/emulated_remote_host.h"
++#include "det_clock.h"
+ #include "guest_abi/cpu_context.h"
+ #include "guest_abi/dispatch.h"
+ #include "guest_function_imports.h"
+@@ -320,10 +321,11 @@ uint32_t Big32(const uint8_t* at) {
+     return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
+ }
+ 
+-// The first player has a real Wii Remote: the game's lines already name its buttons.
++// The first player has a real Wii Remote: the game's lines already name its buttons. Online the lines are
++// in memory that must be the same on both PCs, so they follow the control mode, which both share.
+ bool RealRemote() {
+     constexpr size_t kFirstPlayer = 0;
+-    return Wiimote::Slot(kFirstPlayer).attached;
++    return !DetClock::Enabled() && Wiimote::Slot(kFirstPlayer).attached;
+ }
+ 
+ void RewriteMessage(std::string_view name, uint8_t* message, uint32_t size) {
+diff --git a/runtime/src/hle/game_mods/trauma_center_control_texts.cpp b/runtime/src/hle/game_mods/trauma_center_control_texts.cpp
+index 4bab087..7d79044 100644
+--- a/runtime/src/hle/game_mods/trauma_center_control_texts.cpp
++++ b/runtime/src/hle/game_mods/trauma_center_control_texts.cpp
+@@ -30,6 +30,7 @@
+ #include "hle/game_mods/trauma_center_control_texts.h"
+ 
+ #include "bluetooth/emulated_remote_host.h"
++#include "det_clock.h"
+ #include "guest_abi/guest_region.h"
+ #include "new_blood_mods.h"
+ #include "runtime_log.h"
+@@ -259,7 +260,7 @@ void Apply(const std::filesystem::path& hostPath, uint64_t fileOffset, std::vect
+     }
+     // The first player has a real Wii Remote: the game's lines already name its buttons.
+     constexpr size_t kFirstPlayer = 0;
+-    if (Wiimote::Slot(kFirstPlayer).attached) {
++    if (!DetClock::Enabled() && Wiimote::Slot(kFirstPlayer).attached) {
+         return;
+     }
+     const std::string name = hostPath.filename().string();
+diff --git a/runtime/src/settings_overlay.cpp b/runtime/src/settings_overlay.cpp
+index 44686a4..b429231 100644
+--- a/runtime/src/settings_overlay.cpp
++++ b/runtime/src/settings_overlay.cpp
+@@ -1141,8 +1141,11 @@ void DrawControlModeSetting() {
+     const bool realRemotePlays = !Bluetooth::EmulatedRemotePlays();
+     if (realRemotePlays) {
+         PushMenuTextWrap();
+-        ImGui::TextUnformatted("A real Wii Remote is playing, so the mouse, the keyboard and the controller are not "
+-                               "used. They play when no Wii Remote is on as the game starts.");
++        ImGui::TextUnformatted(Lobby::Playing()
++                                   ? "Your Wii Remote is playing, so the mouse, the keyboard and the controller are "
++                                     "not used. They play when it is off."
++                                   : "A real Wii Remote is playing, so the mouse, the keyboard and the controller are "
++                                     "not used. They play when no Wii Remote is on as the game starts.");
+         ImGui::PopTextWrapPos();
+         ImGui::BeginDisabled();
+     }
+diff --git a/runtime/tests/emulated_remote_tests.cpp b/runtime/tests/emulated_remote_tests.cpp
+index 6bd92b4..96bee57 100644
+--- a/runtime/tests/emulated_remote_tests.cpp
++++ b/runtime/tests/emulated_remote_tests.cpp
+@@ -2,6 +2,7 @@
+ // Nunchuk does. Each test plays the game's side of one exchange.
+ 
+ #include "bluetooth/emulated_remote.h"
++#include "bluetooth/real_remote.h"
+ #include "trauma_center_push.h"
+ #include "trauma_center_twist.h"
+ 
+@@ -442,6 +443,136 @@ void TestTheMouseGesturePushesOnce() {
+ 
+ } // namespace
+ 
++// A real remote, whose place another emulated one takes, read by real_remote.h as online.
++struct Physical {
++    EmulatedRemote remote;
++    Bluetooth::RealRemote reader;
++    uint64_t now = 1000000;
++    std::vector<Bytes> asked;
++
++    Physical() { reader.Attach(1, 3); }
++    void Frame(const EmulatedInput& input) {
++        now += 16683;
++        const Bytes report = reader.Next(now, false);
++        if (!report.empty()) {
++            asked.push_back(report);
++            remote.HandleOutputReport(report.data(), report.size());
++        }
++        remote.SetInput(input);
++        Bytes answer;
++        for (int i = 0; i < 32 && remote.PopInputReport(answer, now); ++i) reader.Receive(answer, now);
++    }
++    void SetUp() {
++        for (int i = 0; i < 60; ++i) Frame({});
++    }
++};
++
++// What the game reads in mode 0x37 from a remote played with `input`.
++Bytes Played(const EmulatedInput& input) {
++    EmulatedRemote remote = Connected();
++    Send(remote, {0x13, 0x04});
++    Send(remote, {0x1A, 0x04});
++    remote.SetInput(input);
++    Send(remote, {0x12, 0x04, 0x37});
++    return Next(remote);
++}
++
++bool Near(int a, int b, int most) { return std::abs(a - b) <= most; }
++
++void TestARealRemoteIsSetUp() {
++    Physical physical;
++    CHECK(!physical.reader.Plays(physical.now));
++    physical.SetUp();
++    CHECK(physical.reader.Plays(physical.now));
++    CHECK(physical.remote.ReportingMode() == 0x37);
++    CHECK(physical.remote.IrCameraOn());
++    CHECK(physical.remote.Leds() == 0x02);  // the second player's light
++    const size_t asked = physical.asked.size();
++    physical.SetUp();
++    CHECK(physical.asked.size() == asked);  // nothing more to ask of it
++    CHECK(!physical.reader.Plays(physical.now + 2000000));
++    physical.reader.Detach();
++    CHECK(!physical.reader.Plays(physical.now));
++}
++
++// What the game reads online is what it would read from the real remote itself.
++void TestARealRemoteReachesTheGame() {
++    Physical physical;
++    physical.SetUp();
++    EmulatedInput input;
++    input.buttons = RemoteButton::kA | RemoteButton::kPlus;
++    input.pointerValid = true;
++    input.pointerX = 0.4f;
++    input.pointerY = -0.3f;
++    input.stickX = -1.0f;
++    input.stickY = 0.5f;
++    input.z = true;
++    input.pushG = -1.5f;
++    input.nearer = 0.5f;
++    input.twistDegrees = 30.0f;
++    physical.Frame(input);
++    const EmulatedInput read = physical.reader.Take(false);
++    CHECK(read.real);
++    const Bytes real = Played(input), online = Played(read);
++    CHECK(real.size() == 22 && online.size() == 22);
++    for (size_t i = 1; i < real.size() && i < online.size(); ++i) {
++        const bool accelerometer = (i >= 3 && i <= 5) || (i >= 18 && i <= 20);
++        const bool stick = i == 16 || i == 17;
++        const int mask = i <= 2 ? 0x9F : i == 21 ? 0x03 : 0xFF;  // but the accelerometers' low bits
++        CHECK(Near(real[i] & mask, online[i] & mask, accelerometer || stick ? 1 : 0));
++    }
++}
++
++void TestAQuickPressIsNotLost() {
++    Physical physical;
++    physical.SetUp();
++    physical.reader.Take(false);
++    EmulatedInput input;
++    input.buttons = RemoteButton::kB;
++    input.c = true;
++    physical.Frame(input);
++    physical.Frame({});
++    EmulatedInput read = physical.reader.Take(false);
++    CHECK(read.buttons == RemoteButton::kB);
++    CHECK(read.c);
++    read = physical.reader.Take(false);
++    CHECK(read.buttons == 0);
++    CHECK(!read.c);
++}
++
++void TestABarAboveTheScreenIsMovedBelow() {
++    Physical physical;
++    physical.SetUp();
++    EmulatedInput input;
++    input.pointerValid = true;
++    input.pointerY = 0.5f;
++    for (const float twist : {0.0f, 60.0f}) {
++        input.twistDegrees = twist;
++        physical.Frame(input);
++        const auto below = Bluetooth::ReadIrDots(physical.reader.Take(false).motion.ir);
++        const auto above = Bluetooth::ReadIrDots(physical.reader.Take(true).motion.ir);
++        const float turn = twist * 3.14159265f / 180.0f;
++        CHECK(below[0].Seen() && above[0].Seen());
++        CHECK(Near(above[0].y - below[0].y, static_cast<int>(-204.8f * std::cos(turn)), 6));
++        CHECK(Near(above[0].x - below[0].x, static_cast<int>(204.8f * std::sin(turn)), 6));
++        CHECK(!above[2].Seen());
++    }
++}
++
++void TestMotionGoesFromOneFrameToTheNext() {
++    Bluetooth::RealMotion from, to;
++    from.ir = Bluetooth::WriteIrDots({{{100, 200}, {300, 400}, {}, {}}});
++    to.ir = Bluetooth::WriteIrDots({{{140, 180}, {900, 400}, {50, 60}, {}}});
++    to.remote = {1000, -2000, 0};
++    const auto half = Bluetooth::Between(from, to, 1, 2);
++    const auto dots = Bluetooth::ReadIrDots(half.ir);
++    CHECK(dots[0].x == 120 && dots[0].y == 190);
++    CHECK(dots[1].x == 900);  // too far to be the same light
++    CHECK(dots[2].x == 50 && !dots[3].Seen());
++    CHECK(half.remote[0] == 500 && half.remote[1] == -1000 && half.remote[2] == 500);
++    CHECK(Bluetooth::Between(from, to, 2, 2).ir == to.ir);
++}
++
+ int main() {
+     TestAStatusReportSaysTheNunchukIsIn();
+     TestTheModeDecidesTheReport();
+@@ -460,6 +591,11 @@ int main() {
+     TestATwistTurnsGravityAndTheLights();
+     TestTheWheelTurnsTheRemote();
+     TestTheKeysTurnTheRemote();
++    TestARealRemoteIsSetUp();
++    TestARealRemoteReachesTheGame();
++    TestAQuickPressIsNotLost();
++    TestABarAboveTheScreenIsMovedBelow();
++    TestMotionGoesFromOneFrameToTheNext();
+     if (g_failures != 0) {
+         std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+         return 1;

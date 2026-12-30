@@ -1,12 +1,15 @@
 """Plays New Blood online between two copies on this PC, over a network made worse on purpose.
 
     python tools/play_online_here.py --game <folder of the built game> [--lag 40] [--jitter 10]
-        [--loss 5] [--delay 4] [--retraces 3600] [--operation 1-2] [--real-time] [--work <folder>]
+        [--loss 5] [--delay 4] [--retraces 3600] [--operation 1-2] [--real-time] [--wii-remote 1|2|both]
+        [--work <folder>]
 
 Each copy is one player and has its own bot; only the controls travel between them (NB_NET,
 patches/wiicompiled/online-lockstep.patch), through a relay here that delays, reorders and drops
-packets. Both must connect, stay connected and have the same memory at every sample. The exit code is 0
-only then. Nothing leaves this PC. See docs/ONLINE_PLAY.md.
+packets. With --wii-remote a bot plays as if with a real Wii Remote, so what travels is what its sensors
+feel (patches/wiicompiled/online-real-wii-remotes.patch). Both must connect, stay connected and have
+the same memory at every sample. The exit code is 0 only then. Nothing leaves this PC. See
+docs/ONLINE_PLAY.md.
 
 Dos copias juegan en línea en esta PC, con una red empeorada a propósito, y su memoria debe coincidir.
 """
@@ -105,6 +108,7 @@ def main() -> int:
     parser.add_argument("--operation", default="1-2", help="chapter-episode where it starts")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--real-time", action="store_true", help="at the game's speed, to feel the network")
+    parser.add_argument("--wii-remote", choices=("1", "2", "both"), help="who plays as with a Wii Remote")
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--work", type=Path, help="a new folder for the copies (default: a temporary one)")
     arguments = parser.parse_args()
@@ -134,6 +138,8 @@ def main() -> int:
                 "NB_NET_DELAY": str(arguments.delay),
                 "NB_BOT": str(arguments.seed),
             }
+            if arguments.wii_remote in (str(index + 1), "both"):
+                controls["NB_NET_AS_REMOTE"] = "1"
             if arguments.real_time:
                 controls["NB_DET_FAST"] = None
             copies.append((folder, start(folder, arguments.executable, controls)))

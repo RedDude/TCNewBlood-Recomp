@@ -39,7 +39,9 @@ them. A disc image can also be dropped on the window: the page takes the drop an
 **Options and controls.** Every option is a line of `UserData\Config.toml`, the same ones F10
 changes inside the game; they all start as the original game. The keys go to
 `UserData\keyboard_bindings.dat` and the controller buttons to `[controller]` in `Config.toml`
-(the formats are described in `host/launcher.cpp`). The game language is the
+(the formats are described in `host/launcher.cpp`). The Controls screen shows one player at a time:
+those are *PLAYER 1*'s; *PLAYER 2*, always on a game controller, has its buttons in `[second_player]`, which
+the game reads when it opens. Online, each PC's player uses their own PLAYER 1 controls. The game language is the
 disc's own choice of five.
 
 **Mods.** Their own screen: the start-up skips and the story ones,
@@ -104,8 +106,10 @@ disco sobre la ventana: la página recibe el archivo y lo manda con su mensaje
 
 **Opciones y controles.** Cada opción es una línea de `UserData\Config.toml`, las mismas que cambia
 F10 dentro del juego; todas empiezan como el juego original. Las teclas van a
-`UserData\keyboard_bindings.dat` y los botones del control a `[controller]` en `Config.toml`. El
-idioma del juego es uno de los cinco que trae el disco.
+`UserData\keyboard_bindings.dat` y los botones del control a `[controller]` en `Config.toml`. La
+pantalla de controles muestra un jugador a la vez: esos son los de *JUGADOR 1*; los de *JUGADOR 2*, que siempre
+usa un control, van a `[second_player]`, que el juego lee al abrir. En línea, cada uno usa los controles de
+JUGADOR 1 de su PC. El idioma del juego es uno de los cinco que trae el disco.
 
 **Mods.** Tienen su propia pantalla: los saltos del arranque y los de la historia,
 las mismas casillas que F10 > Mods dentro del juego. Todos empiezan

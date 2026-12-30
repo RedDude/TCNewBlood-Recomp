@@ -99,3 +99,11 @@ aurora-main aurora-wide-picture-band-pieces
 . online-second-opinion
 . online-same-package
 . new-blood-straight-to-operation
+. new-blood-skip-button
+. new-blood-second-opinion-sizes
+. new-blood-second-opinion-stuck-operations
+. new-blood-second-opinion-story-and-scores
+. new-blood-second-opinion-let-go
+. new-blood-second-player-buttons
+. new-blood-skip-the-story
+. online-real-wii-remotes

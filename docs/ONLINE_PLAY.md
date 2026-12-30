@@ -18,7 +18,7 @@ eso dos copias con los mismos controles deben quedar idénticas, así que en est
 - El audio se mezcla en el mismo hilo: el hilo aparte escribía en la memoria del juego en un momento
   que dependía de la PC.
 
-En este modo no funcionan los Wii Remote reales ni el avance rápido.
+En este modo no funciona el avance rápido. Un Wii Remote real juega [de otra forma](#los-wii-remote-reales-patcheswiicompiledonline-real-wii-remotespatch).
 
 `tools/compare_deterministic_runs.py` corre dos copias y compara su memoria cada 60 retrazos.
 
@@ -72,7 +72,7 @@ NB_DET=1 NB_NET=listen:7777 TraumaCenterNB.exe          # el jugador 1, que espe
 NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # el jugador 2, que entra
 ```
 
-- Cada jugador usa el mouse y el teclado de su PC. Lo que hace se juega `NB_NET_DELAY` retrazos después
+- Cada jugador usa el mouse y el teclado de su PC, o su Wii Remote. Lo que hace se juega `NB_NET_DELAY` retrazos después
   en las dos (4, unos 67 ms, si no se dice otra cosa; igual en las dos).
 - Va por UDP. Cada paquete repite todos los controles que la otra PC no confirmó, así que perder uno no
   traba el juego por sí solo.
@@ -86,6 +86,23 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # el jugador 2, que entr
 
 `tools/play_online_here.py` juega con dos copias y un bot en cada una, con atraso, desorden y pérdida
 de paquetes, y compara su memoria.
+
+### Los Wii Remote reales (`patches/wiicompiled/online-real-wii-remotes.patch`)
+
+Fuera de línea el juego habla con el control real. En línea los dos juegos hablan siempre con controles emulados, y
+el real lo lee cada PC (`bluetooth/real_remote.h`), que lo prepara como lo haría el juego:
+
+- Una vez por cuadro viaja lo que sienten sus sensores: las luces que ve la cámara, los dos acelerómetros, la
+  palanca y los botones. El control emulado reporta eso mismo en las dos PC, así que el puntero, el giro y el empujón
+  del desfibrilador los sigue calculando el juego. Ocupa lo mismo en la red que los controles del mouse.
+- Mientras el Wii Remote de una PC está encendido juega él; si se apaga, juegan el mouse y el teclado. Cada PC
+  puede usar algo distinto. La vibración llega al control de cada jugador.
+- La sensibilidad y el lugar de la barra de sensores son de cada PC: al juego se le dicen siempre los mismos, porque
+  los guarda en su memoria. Por lo mismo, los textos de las instrucciones siguen el modo de control del jugador 1 y
+  no nombran los botones del Wii Remote.
+- Solo se lee el Nunchuk; otra extensión cuenta como ninguna.
+
+Probado con un control simulado (`tools/play_online_here.py --wii-remote both`), todavía no con uno real.
 
 ### Lo que falta para el rollback
 
@@ -112,7 +129,7 @@ with the same controls must then stay identical, so in this mode
 - Audio is mixed on the same thread: the separate one wrote to the game's memory at a moment that
   depended on the PC.
 
-Real Wii Remotes and fast-forward do not work in this mode.
+Fast-forward does not work in this mode. A real Wii Remote plays [in another way](#real-wii-remotes-patcheswiicompiledonline-real-wii-remotespatch).
 
 `tools/compare_deterministic_runs.py` runs two copies and compares their memory every 60 retraces.
 
@@ -167,7 +184,7 @@ NB_DET=1 NB_NET=listen:7777 TraumaCenterNB.exe          # player 1, who waits
 NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # player 2, who joins
 ```
 
-- Each player uses the mouse and keyboard of their PC. What they do is played `NB_NET_DELAY` retraces
+- Each player uses the mouse and keyboard of their PC, or their Wii Remote. What they do is played `NB_NET_DELAY` retraces
   later on both (4, about 67 ms, unless told otherwise; the same on both).
 - It goes over UDP. Each packet repeats all the controls the other PC has not confirmed, so losing one
   does not stop the game by itself.
@@ -180,6 +197,23 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # player 2, who joins
 
 `tools/play_online_here.py` plays with two copies and a bot in each, with lag, reordering and lost
 packets, and compares their memory.
+
+### Real Wii Remotes (`patches/wiicompiled/online-real-wii-remotes.patch`)
+
+Offline the game talks to the real remote. Online both games always talk to emulated ones, and each PC reads its
+real remote (`bluetooth/real_remote.h`), which it sets up as the game would:
+
+- Once a frame, what its sensors feel travels: the lights the camera sees, both accelerometers, the stick and the
+  buttons. The emulated remote reports just that on both PCs, so the pointer, the twist and the defibrillator's push
+  are still worked out by the game. It takes as much of the network as the mouse's controls.
+- While a PC's Wii Remote is on, it plays; when it goes off, the mouse and keyboard do. Each PC can use something
+  different. The rumble reaches each player's own remote.
+- The sensitivity and the sensor bar's place are each PC's own: the game is always told the same ones, because it
+  keeps them in its memory. For the same reason the instructions' texts follow player 1's control mode and do not
+  name the Wii Remote's buttons.
+- Only the Nunchuk is read; another extension counts as none.
+
+Tried with a simulated remote (`tools/play_online_here.py --wii-remote both`), not with a real one yet.
 
 ### What rollback still needs
 

@@ -138,25 +138,35 @@ trauma_center_hold_click_to_read_on = true   # para encenderlo / to turn it on
 
 - "Skip text" ("Saltar texto") también tiene las dos formas, "Mantener" y "Tocar". Con "Tocar", cada toque
   de − prende o apaga el texto rápido y se queda así, también al empezar la operación.
-- "Straight to the operation" ("Directo a la operación"): al terminar la explicación la operación empieza de
-  inmediato, sin la pantalla del cirujano, con el que se eligió la última vez y con el texto rápido prendido
-  hasta tocar −. La primera vez el juego sí pregunta, y la elección se recuerda al cerrar el juego. Para
-  cambiar de cirujano se apaga el mod un momento. En los episodios donde la historia elige al cirujano, lo
-  sigue eligiendo. No cuenta en línea, donde los mods quedan como acordaron los dos.
+- "Straight to the operation" ("Directo a la operación"): el episodio va directo a su operación, sin la
+  historia de antes, la explicación ni la pantalla del cirujano, con el que se eligió la última vez y con el texto rápido prendido
+  hasta tocar −. La primera vez el juego sí pregunta, y la elección se recuerda al cerrar el juego. Se
+  prende y se apaga también con el botón **SKIP** de la pantalla Episode Select, debajo de Mode y de NB/SO:
+  verde cuando está prendido. La historia de después de la operación sí se ve. En un episodio ya jugado el juego todavía pregunta si
+  saltar la historia: con cualquiera de las dos respuestas empieza la operación, y con "sí" tampoco sale la historia
+  del final. Para ver la historia o cambiar de cirujano se apaga un momento. En los episodios donde la historia elige al cirujano, lo
+  sigue eligiendo. No cuenta en línea, donde los mods quedan como acordaron los dos y el botón no sale.
 
 **English.** In F10 > Mods and on the launcher's Mods screen, off at first:
 
 - "Skip text" has the two ways too, "Hold" and "Toggle". With "Toggle", each press of − turns the fast text
   on or off and it stays so, also when the operation starts.
-- "Straight to the operation": when the briefing ends the operation starts at once, without the surgeon's
-  screen, with the one chosen the last time and with the fast text on until − is pressed. The first time the
-  game still asks, and the choice is remembered after closing the game. To change surgeon, turn the mod off
+- "Straight to the operation": an episode goes straight to its operation, without the story before it, the
+  briefing or the surgeon's screen, with the one chosen the last time and with the fast text on until − is pressed. The first time the
+  game still asks, and the choice is remembered after closing the game. The **SKIP** button
+  on the Episode Select screen, below Mode and NB/SO, turns it on and off too: green while it is on. The story after the
+  operation is still shown. For an episode played before the game still asks whether to skip the story: either answer
+  starts the operation, and yes leaves out the story at the end too. To see the story or change surgeon, turn it off
   for a moment. Where the story chooses the surgeon, it still does. It does not count online, where the mods
-  stay as both agreed.
+  stay as both agreed and the button is not there.
 
 | Parche / Patch | Qué cambia / What it changes |
 |---|---|
 | `new-blood-straight-to-operation.patch` | `new_blood_comfort.cpp`. Las partes de un episodio las corre 0x800FE20C: con 3 en +0x1C de su área de trabajo empieza la parte de +0x18. Antes de eso, en MsgCalc (0x8017962C), si toca elegir cirujano (parte 6) y la siguiente es la operación (parte 2), se pasa a ella y se escribe el cirujano en 0x8060325C (0 Markus, 1 Valerie). El texto rápido es el bit 1 de 0x80603688. / `new_blood_comfort.cpp`. An episode's parts are run by 0x800FE20C: with 3 at +0x1C of its work area it starts the part at +0x18. Before that, in MsgCalc (0x8017962C), if the part is choosing the surgeon (6) and the next one is the operation (2), it goes on to that one and writes the surgeon at 0x8060325C (0 Markus, 1 Valerie). The fast text is bit 1 of 0x80603688. |
+| `new-blood-skip-button.patch` | El botón SKIP. Como el de NB/SO, es el dibujo de "Mode" (0x80196248) repetido más abajo con otras letras, y se toca donde el juego mira si se tocó "Mode" (0x80195E14). Sin el disco de Second Opinion ocupa el lugar de NB/SO. / The SKIP button. Like NB/SO, it is the drawing of "Mode" (0x80196248) repeated further down with other letters, and it is touched where the game looks for a touch on "Mode" (0x80195E14). Without Second Opinion's disc it takes the place of NB/SO. |
+| `new-blood-skip-the-story.patch` | "Directo a la operación" y el botón SKIP saltan también lo de antes: al empezar la historia (parte 0) o la explicación (parte 1) se pasa a la primera parte 6 o 2 que venga después. Si no hay ninguna, como en la historia del final, no cambia nada. / "Straight to the operation" and the SKIP button also leave out what comes before: when the story (part 0) or the briefing (part 1) is about to start, it goes on to the first part 6 or 2 after it. With none left, as in the story at the end, nothing changes. |
+| `new-blood-second-opinion-sizes.patch` | Las heridas de Second Opinion, a su tamaño: los dos juegos tienen la misma tabla (0x80402AC0, 0x18 bytes por modelo) y en la de New Blood casi todo mide la mitad, así que los triángulos de Triti (3-10) no se tocaban. Mientras dura una operación se usa la del disco de Second Opinion, y también sus aneurismas (0x803DA110): cuánto crecen, cuándo revientan y cuánto quitan. / Second Opinion's wounds at their own size: both games have the same table (0x80402AC0, 0x18 bytes for each model) and in New Blood's nearly everything is half as big, so Triti's triangles (3-10) did not touch. During an operation the one on Second Opinion's disc is used, and its aneurysms too (0x803DA110): how fast they grow, when they burst and what they take. |
+| `new-blood-second-opinion-stuck-operations.patch` | Lo que dejaba operaciones de Second Opinion sin poder terminar. La lupa acerca la vista con A y avisa al guion, que en 2-1 lo espera. El Toque Curativo se puede usar cinco veces en su lección (2-3): el juego la reconoce por su número, que aquí es 10-4. Un charco de sangre atado a una herida se drena (1-5). El ultrasonido encuentra lo que se esconde de él (tipos 0x2A, los coágulos de 2-1, y 0x15, 0x16, 0x17 y 0x4A): en New Blood ya no dejaba escrita la fuerza del eco que esperan. Fuera de esas operaciones nada cambia. / What kept some of Second Opinion's operations from being finished. The magnifying tool brings the view close with A and tells the script, which in 2-1 waits for it. The Healing Touch can be used five times in its lesson (2-3): the game knows it by its number, which here is 10-4. A pool of blood tied to a wound drains (1-5). The ultrasound finds what hides from it (types 0x2A, the clots of 2-1, and 0x15, 0x16, 0x17 and 0x4A): in New Blood it no longer left the strength of the echo they wait for. Outside those operations nothing changes. |
 
 ```toml
 [mods]
