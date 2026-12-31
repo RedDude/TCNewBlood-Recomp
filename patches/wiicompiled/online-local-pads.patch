@@ -1,0 +1,51 @@
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+index fcd55ad..0901ea7 100644
+--- a/runtime/src/hle/bluetooth/lobby.cpp
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -734,7 +734,8 @@ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices,
+ 
+ void Launch(const Shared& agreed, bool hosts) {
+     std::filesystem::path folder = RuntimeConfigFile::ApplicationDataDirectory();
+-    folder.replace_filename(folder.filename().concat("-Online"));
++    // One folder for each player: two copies opened from the same place would erase each other's save.
++    folder.replace_filename(folder.filename().concat(hosts ? "-Online" : "-Online-2"));
+     const Discs discs = WhoHasSecondOpinion(agreed);
+     bool prepared = false;
+     try {
+diff --git a/runtime/src/hle/input/pad.cpp b/runtime/src/hle/input/pad.cpp
+index 980f1d6..93d891f 100644
+--- a/runtime/src/hle/input/pad.cpp
++++ b/runtime/src/hle/input/pad.cpp
+@@ -1,5 +1,6 @@
+ #include "hle_stubs.h"
+ #include "memory.h"
++#include "det_clock.h"
+ #include "hle/controller_status_contract.h"
+ #include "input_bindings.h"
+ #include "motion_trick.h"
+@@ -115,11 +116,20 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
+     }
+ 
+     PADStatus statuses[PAD_CHANMAX]{};
+-    uint32_t rumbleMask = PADRead(statuses);
+-
+-    FillTriggersHeldByButtons(statuses);
+-    InputBindings::Apply(statuses);
+-    MotionTrick::Apply(statuses);
++    uint32_t rumbleMask = 0;
++    if (DetClock::Enabled()) {
++        // Online both games must have the same memory, and these are this PC's keyboard and controllers: a
++        // key held here would be in one game only (DESYNC). As on a Wii with no GameCube controller; the
++        // players' controls go by Netplay::Exchange, as Wii Remotes.
++        for (PADStatus& status : statuses) {
++            status.err = PAD_ERR_NO_CONTROLLER;
++        }
++    } else {
++        rumbleMask = PADRead(statuses);
++        FillTriggersHeldByButtons(statuses);
++        InputBindings::Apply(statuses);
++        MotionTrick::Apply(statuses);
++    }
+ 
+     try {
+         for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {

@@ -108,3 +108,4 @@ aurora-main aurora-wide-picture-band-pieces
 . new-blood-skip-the-story
 . online-real-wii-remotes
 . translator-yamldotnet-update
+. online-local-pads

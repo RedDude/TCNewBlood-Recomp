@@ -29,8 +29,9 @@ En este modo no funciona el avance rápido. Un Wii Remote real juega [de otra fo
 2. El jugador 2 escribe esa dirección, pulsa **Join** y marca **Ready**.
 3. El jugador 1 elige la operación, la dificultad y el cirujano, y pulsa **Start**. El atraso sale del ping.
 
-- Los dos juegos se cierran y se vuelven a abrir en línea, con una carpeta de datos aparte (`UserData-Online`
-  en la versión portátil). Las partidas y los ajustes de cada uno no se tocan, y lo jugado en línea no se guarda.
+- Los dos juegos se cierran y se vuelven a abrir en línea, con una carpeta de datos aparte (en la versión
+  portátil, `UserData-Online` el jugador 1 y `UserData-Online-2` el 2, para que dos copias abiertas desde la misma
+  carpeta no se borren la partida). Las partidas y los ajustes de cada uno no se tocan, y lo jugado en línea no se guarda.
 - El idioma, el modo de control y la forma de la imagen son los del jugador 1. Los mods de los dos se apagan.
 - Los dos necesitan el mismo paquete y el mismo disco de New Blood: si no, el lobby lo dice y no deja empezar.
   Cada PC compila su propio ejecutable, así que se compara lo que `built-from.txt` dice de él (el disco y el commit
@@ -50,7 +51,7 @@ En este modo no funciona el avance rápido. Un Wii Remote real juega [de otra fo
 - La operación, la dificultad y el modo se eligen en las pantallas del propio juego. Las maneja el
   jugador 1, como en el original; el jugador 2 aprieta un botón para conectar su control.
 - Se juega con las partidas del jugador 1, que le llegan al otro por la red. Las copias están en
-  `UserData-Online`: lo que se guarde en línea se borra la próxima vez. La selección de episodio empieza en Co-Op.
+  esas carpetas: lo que se guarde en línea se borra la próxima vez. La selección de episodio empieza en Co-Op.
 - La sala usa las imágenes y las letras de la pantalla *Load Data*, leídas del disco (`lobby_room.cpp`).
 - **Cancel** o Escape cierra la sala y abre el juego normal.
 
@@ -81,6 +82,9 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # el jugador 2, que entr
 - Las dos copias necesitan **el mismo ejecutable, disco, partida guardada, mods y modo de control**.
   El lobby los iguala, salvo el disco, que nada comprueba; a mano nada lo hace, y si difieren se ve como
   `DESYNC`.
+- Nada de una sola PC puede entrar en la memoria del juego. New Blood también lee los controles de GameCube en cada
+  cuadro, que son el teclado y los controles de esa PC: en línea ve que no hay ninguno, o apretar una tecla (como la
+  de saltar una escena) daría `DESYNC` (`online-local-pads.patch`).
 - No hay cifrado ni servidor: por internet, el jugador 1 tiene que abrir el puerto UDP en su router.
 - El segundo jugador elige herramientas con el teclado (1 a 8, WASD); el clic en el anillo es solo del primero.
 
@@ -141,8 +145,9 @@ Fast-forward does not work in this mode. A real Wii Remote plays [in another way
 3. Player 1 chooses the operation, the difficulty and the surgeon, and presses **Start**. The delay comes from
    the ping.
 
-- Both games close and open again online, with a data folder of their own (`UserData-Online` in the portable
-  version). Each player's saves and settings are not touched, and what is played online is not kept.
+- Both games close and open again online, with a data folder of their own (in the portable version,
+  `UserData-Online` for player 1 and `UserData-Online-2` for player 2, so two copies opened from the same folder do
+  not erase each other's save). Each player's saves and settings are not touched, and what is played online is not kept.
 - The language, the control mode and the picture's shape are player 1's. Both players' mods are off.
 - Both need the same package and the same New Blood disc: otherwise the lobby says so and does not let them start.
   Each PC compiles its own executable, so what is compared is what `built-from.txt` says of it (the disc and the
@@ -162,7 +167,7 @@ Fast-forward does not work in this mode. A real Wii Remote plays [in another way
 - The operation, the difficulty and the mode are chosen in the game's own screens. Player 1 handles them, as in
   the original; player 2 presses a button to connect their remote.
 - It is played with player 1's saves, which reach the other over the network. The copies are in
-  `UserData-Online`: what is saved online is erased the next time. The episode screen starts at Co-Op.
+  those folders: what is saved online is erased the next time. The episode screen starts at Co-Op.
 - The room uses the pictures and letters of the *Load Data* screen, read from the disc (`lobby_room.cpp`).
 - **Cancel** or Escape closes the room and opens the usual game.
 
@@ -192,6 +197,9 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # player 2, who joins
   says `DESYNC` and the other player stays at rest, the same as when they leave.
 - Both copies need **the same executable, disc, save file, mods and control mode**. The lobby makes them
   equal, except the disc, which nothing checks; by hand nothing does, and a difference shows as `DESYNC`.
+- Nothing of one PC alone may enter the game's memory. New Blood also reads the GameCube controllers every frame,
+  which are that PC's keyboard and controllers: online it sees none, or pressing a key (such as the one that skips a
+  scene) would give a `DESYNC` (`online-local-pads.patch`).
 - There is no encryption and no server: over the internet, player 1 has to open the UDP port on their router.
 - The second player picks tools with the keyboard (1 to 8, WASD); clicking the ring is only the first's.
 

@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_deterministic_runs import first_difference, prepare_copy, read_samples  # noqa: E402
 from play_online_here import HERE, Relay, free_port, troubles  # noqa: E402
 
-ONLINE = "UserData-Online"
+ONLINE = "UserData-Online*"  # player 2's ends in -2
 OPERATING = re.compile(r"\[bot\] retrace=(\d+) operating=(\d)")
 MEET_SECONDS = 40  # to open, meet and open again
 # Added right under each section's title, so they must not be in the copied Config.toml already.
@@ -68,7 +68,7 @@ def idle_players(log: str) -> list[int]:
 
 def online_log(folder: Path) -> tuple[int | None, str]:
     """The process of the game opened again, and its log."""
-    logs = sorted((folder / ONLINE / "Logs").glob("*_pid*/console.log"))
+    logs = sorted(folder.glob(f"{ONLINE}/Logs/*_pid*/console.log"))
     if not logs:
         return None, ""
     process = int(re.search(r"_pid(\d+)", logs[-1].parent.name)[1])
