@@ -107,3 +107,4 @@ aurora-main aurora-wide-picture-band-pieces
 . new-blood-second-player-buttons
 . new-blood-skip-the-story
 . online-real-wii-remotes
+. translator-yamldotnet-update
