@@ -145,7 +145,8 @@ trauma_center_hold_click_to_read_on = true   # para encenderlo / to turn it on
   verde cuando está prendido. La historia de después de la operación sí se ve. En un episodio ya jugado el juego todavía pregunta si
   saltar la historia: con cualquiera de las dos respuestas empieza la operación, y con "sí" tampoco sale la historia
   del final. Para ver la historia o cambiar de cirujano se apaga un momento. En los episodios donde la historia elige al cirujano, lo
-  sigue eligiendo. No cuenta en línea, donde los mods quedan como acordaron los dos y el botón no sale.
+  sigue eligiendo. En línea cuenta solo si los dos lo
+  tienen prendido al entrar a la sala: empieza prendido, el botón sale en las dos PC y un toque vale para los dos.
 
 **English.** In F10 > Mods and on the launcher's Mods screen, off at first:
 
@@ -157,8 +158,8 @@ trauma_center_hold_click_to_read_on = true   # para encenderlo / to turn it on
   on the Episode Select screen, below Mode and NB/SO, turns it on and off too: green while it is on. The story after the
   operation is still shown. For an episode played before the game still asks whether to skip the story: either answer
   starts the operation, and yes leaves out the story at the end too. To see the story or change surgeon, turn it off
-  for a moment. Where the story chooses the surgeon, it still does. It does not count online, where the mods
-  stay as both agreed and the button is not there.
+  for a moment. Where the story chooses the surgeon, it still does. Online it counts only
+  if both have it on when they come into the room: it starts on, the button is on both PCs and a press counts for both.
 
 | Parche / Patch | Qué cambia / What it changes |
 |---|---|

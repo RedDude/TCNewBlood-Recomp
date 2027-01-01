@@ -1,0 +1,173 @@
+diff --git a/runtime/include/bluetooth/lobby.h b/runtime/include/bluetooth/lobby.h
+index debd300..8a2768d 100644
+--- a/runtime/include/bluetooth/lobby.h
++++ b/runtime/include/bluetooth/lobby.h
+@@ -36,5 +36,8 @@ bool Playing();
+ // One also when they have different ones. Its operations can be played only with Both.
+ enum class Discs { None, One, Both };
+ Discs SecondOpinion();
++// Whether both came to this online game with "Straight to the operation" on in their own games, the same answer on
++// both PCs. Then it starts on, and the SKIP button of the episode screen is there.
++bool BothGoStraight();
+ 
+ } // namespace Lobby
+diff --git a/runtime/src/hle/bluetooth/lobby.cpp b/runtime/src/hle/bluetooth/lobby.cpp
+index 0901ea7..5889790 100644
+--- a/runtime/src/hle/bluetooth/lobby.cpp
++++ b/runtime/src/hle/bluetooth/lobby.cpp
+@@ -68,7 +68,7 @@ void CloseSocket(Socket s) { close(s); }
+ 
+ constexpr uint32_t kMagic = 0x424C424Eu; // "NBLB"
+ constexpr uint32_t kSaveMagic = 0x534C424Eu; // "NBLS"
+-constexpr uint32_t kVersion = 4;
++constexpr uint32_t kVersion = 5;
+ constexpr int kDefaultPort = 27500;
+ constexpr auto kSendEvery = std::chrono::milliseconds(50);
+ constexpr auto kSilent = std::chrono::seconds(4);        // then the other is not there
+@@ -77,7 +77,7 @@ constexpr uint32_t kMostSave = 1u << 20;
+ constexpr uint32_t kSavePieces = 16; // sent at a time
+ constexpr auto kStartRepeat = std::chrono::milliseconds(500); // how long that answer is repeated
+ 
+-enum Flag : uint8_t { kReady = 1, kStart = 2, kStarted = 4, kLeaves = 8, kFull = 16 };
++enum Flag : uint8_t { kReady = 1, kStart = 2, kStarted = 4, kLeaves = 8, kFull = 16, kStraight = 32 };
+ 
+ // What the first player chooses for both. Little-endian on every PC this runs on.
+ struct Choices {
+@@ -129,6 +129,7 @@ struct Shared {
+     bool otherSameBuild = true;
+     std::string otherName;
+     uint32_t secondOpinion = 0, otherSecondOpinion = 0; // the fingerprints of their discs of it
++    bool straight = false, otherStraight = false; // "Straight to the operation" is on in their own games
+     float roundTrip = -1.0f; // ms
+     std::string message;
+     std::string bind;   // the address the first player listens on; empty: all
+@@ -381,9 +382,11 @@ void Finish(Socket socket, Phase phase, const char* message) {
+ void Talk(bool hosts, std::string place, int port) {
+     const uint64_t build = Build();
+     const uint32_t secondOpinion = NewBloodSecondOpinion::Fingerprint();
++    const bool straight = NewBloodComfort::StraightToOperation(); // as it was on coming in: both must know the same
+     {
+         const std::lock_guard<std::mutex> lock(g_mutex);
+         g_shared.secondOpinion = secondOpinion;
++        g_shared.straight = straight;
+     }
+     Socket socket = StartSockets() ? ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) : kNoSocket;
+     sockaddr_in address{};
+@@ -423,7 +426,7 @@ void Talk(bool hosts, std::string place, int port) {
+             const std::lock_guard<std::mutex> lock(g_mutex);
+             packet.revision = g_shared.revision;
+             packet.choices = g_shared.choices;
+-            packet.flags = static_cast<uint8_t>(extra | (g_shared.ready && SaveIsHere(g_shared) ? kReady : 0) | (g_shared.start ? kStart : 0));
++            packet.flags = static_cast<uint8_t>(extra | (g_shared.ready && SaveIsHere(g_shared) ? kReady : 0) | (g_shared.start ? kStart : 0) | (straight ? kStraight : 0));
+             std::strncpy(packet.name, g_shared.name.c_str(), sizeof packet.name - 1);
+             packet.saveHere = hosts ? 0 : static_cast<uint32_t>(g_shared.save.size());
+         }
+@@ -517,6 +520,7 @@ void Talk(bool hosts, std::string place, int port) {
+             g_shared.otherHere = true;
+             g_shared.otherName = packet.name;
+             g_shared.otherSecondOpinion = packet.secondOpinion;
++            g_shared.otherStraight = (packet.flags & kStraight) != 0;
+             g_shared.otherSameBuild = build != 0 && packet.build == build && packet.version == kVersion;
+             if (packet.echo != 0) {
+                 const auto trip = static_cast<int32_t>(theirStampAt - packet.echo - packet.held);
+@@ -644,7 +648,7 @@ void SetVariable(const char* name, const std::string& value) { // empty: none
+ }
+ 
+ constexpr const char* kOnlineVariables[] = {"NB_DET", "NB_NET", "NB_NET_DELAY", "NB_ONLINE_DATA",
+-                                            "NB_ONLINE_SECOND_OPINION"};
++                                            "NB_ONLINE_SECOND_OPINION", "NB_ONLINE_STRAIGHT"};
+ 
+ // Closes this copy and opens the game again with the variables set. Comes back only if it cannot.
+ void OpenAgain() {
+@@ -673,7 +677,7 @@ void OpenAgain() {
+ // is the same on both PCs, and no save, or the first player's to choose from in the game's own screens. False
+ // if it could not be made.
+ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices, const std::vector<uint8_t>& save,
+-                   bool secondOpinion) {
++                   bool secondOpinion, bool straight) {
+     namespace fs = std::filesystem;
+     const fs::path usual = RuntimeConfigFile::ApplicationDataDirectory();
+     std::error_code ec;
+@@ -714,7 +718,11 @@ bool PrepareFolder(const std::filesystem::path& folder, const Choices& choices,
+                   choices.chapter, choices.episode, choices.difficulty, choices.surgeon,
+                   choices.briefing != 0 ? "true" : "false", choices.secondOpinion != 0 && secondOpinion ? 2 : 1);
+     if (choices.menus != 0) {
+-        std::snprintf(mods, sizeof mods, "{ new_blood_skip_startup_screens = true, new_blood_skip_opening = true }");
++        // Without the surgeon chosen the last time, which each PC has its own of: the game asks the first time.
++        std::snprintf(mods, sizeof mods,
++                      "{ new_blood_skip_startup_screens = true, new_blood_skip_opening = true, "
++                      "new_blood_straight_to_operation = %s }",
++                      straight ? "true" : "false");
+     }
+     // Whole tables: a mod, a save folder or replaced disc files on one PC only would tell the games apart.
+     const std::string disc =
+@@ -737,9 +745,10 @@ void Launch(const Shared& agreed, bool hosts) {
+     // One folder for each player: two copies opened from the same place would erase each other's save.
+     folder.replace_filename(folder.filename().concat(hosts ? "-Online" : "-Online-2"));
+     const Discs discs = WhoHasSecondOpinion(agreed);
++    const bool straight = agreed.straight && agreed.otherStraight;
+     bool prepared = false;
+     try {
+-        prepared = PrepareFolder(folder, agreed.choices, agreed.save, discs == Discs::Both);
++        prepared = PrepareFolder(folder, agreed.choices, agreed.save, discs == Discs::Both, straight);
+     } catch (const std::exception& error) {
+         std::fprintf(stderr, "[lobby] %s\n", error.what());
+     }
+@@ -751,6 +760,7 @@ void Launch(const Shared& agreed, bool hosts) {
+         SetVariable("NB_NET_DELAY", std::to_string(agreed.choices.delay));
+         SetVariable("NB_ONLINE_DATA", RuntimeConfigFile::PathToUtf8(folder));
+         SetVariable("NB_ONLINE_SECOND_OPINION", discs == Discs::Both ? "both" : discs == Discs::One ? "one" : "");
++        SetVariable("NB_ONLINE_STRAIGHT", straight ? "1" : "");
+         SetVariable("NB_LOBBY", "");
+         OpenAgain();
+         for (const char* name : kOnlineVariables) {
+@@ -1058,6 +1068,14 @@ Discs SecondOpinion() {
+     return s_discs;
+ }
+ 
++bool BothGoStraight() {
++    static const bool s_both = [] {
++        const char* both = std::getenv("NB_ONLINE_STRAIGHT");
++        return both != nullptr && *both == '1';
++    }();
++    return s_both;
++}
++
+ // The window's events while the room shows. The keys are the room's: the settings overlay, which has F10 and
+ // asks on Escape whether to close, does not get them. Answers the last one pressed.
+ SDL_Scancode RoomEvents() {
+diff --git a/runtime/src/hle/game_mods/new_blood_comfort.cpp b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+index 9829c30..bccbf26 100644
+--- a/runtime/src/hle/game_mods/new_blood_comfort.cpp
++++ b/runtime/src/hle/game_mods/new_blood_comfort.cpp
+@@ -89,7 +89,7 @@ Switch g_skipText{"new_blood_hold_to_skip_text", "Skip text",
+                   "The game's fast text, with the key or button of - in Controls."};
+ Switch g_toggleText{"new_blood_toggle_text", "Toggle", ""};
+ Switch g_straight{"new_blood_straight_to_operation", "Straight to the operation",
+-                  "No story before it and no briefing: the last surgeon, and the text skipped until -. Also SKIP in Episode Select."};
++                  "No story before it and no briefing: the last surgeon, and the text skipped until -. Also SKIP in Episode Select. Online, if both have it on."};
+ Switch g_readOn{"new_blood_read_on", "Hold the click to read on",
+                 "In the story each line waits a moment, by its length, and the next one follows."};
+ Switch g_readOnVoice{"new_blood_read_on_voice", "Go on when the voice ends",
+diff --git a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+index 63bd4f6..524abaa 100644
+--- a/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
++++ b/runtime/src/hle/game_mods/new_blood_second_opinion.cpp
+@@ -45,7 +45,7 @@
+ //     the list is Second Opinion's, all of them are open and the scores are the ones in that file.
+ //   - The button is the one of "Mode" drawn again further down, with other letters.
+ // Below it, or in its place without Second Opinion's disc, "SKIP" turns "Straight to the operation" on and
+-// off (new_blood_comfort.cpp): green while it is on. Online it is not there: the mods stay as both agreed.
++// off (new_blood_comfort.cpp): green while it is on. Online it is there if both came with that mod on; a press of either counts for both.
+ //
+ // Las operaciones de Second Opinion (disco europeo o de EE. UU.) con el motor de New Blood, para uno o dos cirujanos.
+ // Se leen del disco del propio jugador; aquí no viene nada de él. Mientras dura una, conserva su número
+@@ -1232,7 +1232,7 @@ bool ButtonIsOff() {
+ }
+ 
+ bool HasSkipButton() {
+-    return !Lobby::Playing();
++    return !Lobby::Playing() || Lobby::BothGoStraight();
+ }
+ 
+ float SkipButtonBelow() {

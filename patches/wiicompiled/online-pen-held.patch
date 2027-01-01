@@ -1,0 +1,102 @@
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index bc8f78d..71b3488 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -24,6 +24,7 @@
+ #include "trauma_center_story.h"
+ #include "wiimote_host.h"
+ 
++#include <SDL3/SDL_events.h>
+ #include <SDL3/SDL_gamepad.h>
+ #include <SDL3/SDL_keyboard.h>
+ #include <SDL3/SDL_mouse.h>
+@@ -41,6 +42,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <map>
++#include <mutex>
+ #include <utility>
+ 
+ namespace Bluetooth {
+@@ -407,6 +409,56 @@ bool FollowPen(SDL_Window* window, float& x, float& y) {
+     return !atSystemCursor(x, y);
+ }
+ 
++// The pen itself, from its own events. While it touches, SDL also holds the mouse's left button for it, but
++// when Windows' own cursor is outside the window (easy in a small one, as online) SDL asks Windows whether
++// the mouse's button is down, hears no and lets the pen's go at once: a tap still counted, and nothing could
++// be held (the drain). The window was lost with it. The pen's events do say when it is really lifted.
++//
++// El lápiz, por sus propios eventos: con el cursor de Windows fuera de la ventana SDL soltaba enseguida el
++// botón del lápiz apoyado, y no se podía mantener nada (el drenaje).
++struct Pen {
++    bool leads = false;  // over the window or touching it: the pointer is where it is
++    SDL_PenInputFlags held = 0;
++    SDL_WindowID window = 0;
++    float x = 0.0f, y = 0.0f;
++};
++
++Pen ReadPen() {
++    static std::mutex s_mutex;  // events may come on another thread
++    static Pen s_pen;
++    static const bool s_watching = SDL_AddEventWatch(
++        [](void*, SDL_Event* event) {
++            const std::lock_guard<std::mutex> lock(s_mutex);
++            const auto at = [](SDL_WindowID window, SDL_PenInputFlags held, float x, float y) {
++                s_pen = {true, held, window, x, y};
++            };
++            switch (event->type) {
++            case SDL_EVENT_PEN_DOWN:
++            case SDL_EVENT_PEN_UP:
++                at(event->ptouch.windowID, event->ptouch.pen_state, event->ptouch.x, event->ptouch.y);
++                break;
++            case SDL_EVENT_PEN_MOTION:
++                at(event->pmotion.windowID, event->pmotion.pen_state, event->pmotion.x, event->pmotion.y);
++                break;
++            case SDL_EVENT_PEN_BUTTON_DOWN:
++            case SDL_EVENT_PEN_BUTTON_UP:
++                at(event->pbutton.windowID, event->pbutton.pen_state, event->pbutton.x, event->pbutton.y);
++                break;
++            case SDL_EVENT_PEN_PROXIMITY_OUT:
++            case SDL_EVENT_WINDOW_FOCUS_LOST:  // its lifting may go to the other window
++                s_pen = {};
++                break;
++            default:
++                break;
++            }
++            return true;
++        },
++        nullptr);
++    (void)s_watching;
++    const std::lock_guard<std::mutex> lock(s_mutex);
++    return s_pen;
++}
++
+ // True once the left button has been held for kPinchAfterUs without a break; in an operation, at
+ // once (kPinchWhileAskingUs while the game asks something). The wait keeps B off a quick click in
+ // the menus and the story (where B steps back or says no), but in an operation it was a delay before
+@@ -657,13 +709,22 @@ EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+ 
+     float x = 0.0f;
+     float y = 0.0f;
+-    const SDL_MouseButtonFlags mouse = SDL_GetMouseState(&x, &y);
++    SDL_MouseButtonFlags mouse = SDL_GetMouseState(&x, &y);
+     SDL_Window* window = SDL_GetMouseFocus();
++    const TraumaCenterMouse::Pen touch = TraumaCenterMouse::ReadPen();
++    if (touch.leads) {
++        window = SDL_GetWindowFromID(touch.window);
++        x = touch.x;
++        y = touch.y;
++        if ((touch.held & SDL_PEN_INPUT_DOWN) != 0) mouse |= SDL_BUTTON_LMASK;
++        if ((touch.held & SDL_PEN_INPUT_BUTTON_1) != 0) mouse |= SDL_BUTTON_RMASK;
++    }
+     int width = 0;
+     int height = 0;
+     if (window != nullptr && SDL_GetWindowSize(window, &width, &height) && width > 0 && height > 0 &&
+         x >= 0.0f && y >= 0.0f && x < width && y < height) {
+-        const bool pen = TraumaCenterMouse::IsRunning() && TraumaCenterMouse::FollowPen(window, x, y);
++        const bool pen =
++            touch.leads || (TraumaCenterMouse::IsRunning() && TraumaCenterMouse::FollowPen(window, x, y));
+         input.pointerValid = true;
+         input.pointerX = x / width * 2.0f - 1.0f;
+         input.pointerY = y / height * 2.0f - 1.0f;

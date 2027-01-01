@@ -110,3 +110,5 @@ aurora-main aurora-wide-picture-band-pieces
 . translator-yamldotnet-update
 . online-local-pads
 . online-second-player-ring
+. online-skip-button
+. online-pen-held

@@ -64,6 +64,12 @@ tiene el de la otra región, el botón se ve gris en las dos y no hace nada; si 
 `tools/play_lobby_here.py` hace todo eso con dos copias y un bot en cada una, y comprueba que los dos
 operen. Con `--whole-operation` juega hasta que termina la operación, y con `--operation so:1-2` elige cuál.
 
+### El botón SKIP (`patches/wiicompiled/online-skip-button.patch`)
+
+Si los dos entran a la sala con "Directo a la operación" prendido en su propio juego, la partida empieza con él y el
+botón **SKIP** sale en la selección de episodio de las dos PC; un toque lo apaga o lo prende para los dos. Si uno no lo
+tiene prendido, no sale en ninguna. El cirujano se pregunta la primera vez de cada partida: el último de cada PC no cuenta.
+
 ### La red (`patches/wiicompiled/online-lockstep.patch`)
 
 El lobby pone estas variables; también se pueden usar a mano:
@@ -88,6 +94,8 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # el jugador 2, que entr
 - No hay cifrado ni servidor: por internet, el jugador 1 tiene que abrir el puerto UDP en su router.
 - Cada jugador elige herramientas con un clic en su anillo: el segundo, en el de la derecha
   (`online-second-player-ring.patch`). También con el teclado: WASD, y 1 a 8 en *Mouse + teclas*.
+- Un lápiz de tableta mantiene apoyado aunque el cursor de Windows esté fuera de la ventana: antes se soltaba solo
+  enseguida y no se podía drenar (`online-pen-held.patch`).
 
 `tools/play_online_here.py` juega con dos copias y un bot en cada una, con atraso, desorden y pérdida
 de paquetes, y compara su memoria.
@@ -181,6 +189,12 @@ it, or has the other region's, the button is grey on both and does nothing; if n
 `tools/play_lobby_here.py` does all of it with two copies and a bot in each, and checks that both operate.
 With `--whole-operation` it plays until the operation ends, and `--operation so:1-2` says which.
 
+### The SKIP button (`patches/wiicompiled/online-skip-button.patch`)
+
+If both come into the room with "Straight to the operation" on in their own games, the online game starts with it and
+the **SKIP** button is on the episode screen of both PCs; a press turns it off or on for both. If one of them has it off,
+neither sees it. The surgeon is asked for the first time in each online game: the last one of each PC does not count.
+
 ### The network (`patches/wiicompiled/online-lockstep.patch`)
 
 The lobby sets these variables; they can also be used by hand:
@@ -204,6 +218,8 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # player 2, who joins
 - There is no encryption and no server: over the internet, player 1 has to open the UDP port on their router.
 - Each player picks tools with a click in their ring: the second, in the one on the right
   (`online-second-player-ring.patch`). Also with the keyboard: WASD, and 1 to 8 in *Mouse + keys*.
+- A tablet's pen stays held even with Windows' own cursor outside the window: it used to let go by itself at once, so
+  nothing could be drained (`online-pen-held.patch`).
 
 `tools/play_online_here.py` plays with two copies and a bot in each, with lag, reordering and lost
 packets, and compares their memory.
