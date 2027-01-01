@@ -86,7 +86,8 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # el jugador 2, que entr
   cuadro, que son el teclado y los controles de esa PC: en línea ve que no hay ninguno, o apretar una tecla (como la
   de saltar una escena) daría `DESYNC` (`online-local-pads.patch`).
 - No hay cifrado ni servidor: por internet, el jugador 1 tiene que abrir el puerto UDP en su router.
-- El segundo jugador elige herramientas con el teclado (1 a 8, WASD); el clic en el anillo es solo del primero.
+- Cada jugador elige herramientas con un clic en su anillo: el segundo, en el de la derecha
+  (`online-second-player-ring.patch`). También con el teclado: WASD, y 1 a 8 en *Mouse + teclas*.
 
 `tools/play_online_here.py` juega con dos copias y un bot en cada una, con atraso, desorden y pérdida
 de paquetes, y compara su memoria.
@@ -201,7 +202,8 @@ NB_DET=1 NB_NET=192.168.0.5:7777 TraumaCenterNB.exe     # player 2, who joins
   which are that PC's keyboard and controllers: online it sees none, or pressing a key (such as the one that skips a
   scene) would give a `DESYNC` (`online-local-pads.patch`).
 - There is no encryption and no server: over the internet, player 1 has to open the UDP port on their router.
-- The second player picks tools with the keyboard (1 to 8, WASD); clicking the ring is only the first's.
+- Each player picks tools with a click in their ring: the second, in the one on the right
+  (`online-second-player-ring.patch`). Also with the keyboard: WASD, and 1 to 8 in *Mouse + keys*.
 
 `tools/play_online_here.py` plays with two copies and a bot in each, with lag, reordering and lost
 packets, and compares their memory.

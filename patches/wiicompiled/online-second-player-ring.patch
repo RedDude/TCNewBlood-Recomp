@@ -1,0 +1,55 @@
+diff --git a/runtime/src/hle/bluetooth/emulated_remote_host.cpp b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+index eff56ba..bc8f78d 100644
+--- a/runtime/src/hle/bluetooth/emulated_remote_host.cpp
++++ b/runtime/src/hle/bluetooth/emulated_remote_host.cpp
+@@ -233,8 +233,8 @@ bool ToGamePicture(float x, float y, int width, int height, float& gameX, float&
+     return gameX >= 0.0f && gameY >= 0.0f && gameX < kGameWidth && gameY < kGameHeight;
+ }
+ 
+-// The stick direction for a click on the ring, snapped to the nearest of eight; false off the ring.
+-bool RingDirection(float gameX, float gameY, float& stickX, float& stickY) {
++// The stick direction for a click on that player's ring, snapped to the nearest of eight; false off the ring.
++bool RingDirection(float gameX, float gameY, size_t player, float& stickX, float& stickY) {
+     float dx = gameX - kRingCenterX;
+     float dy = kRingCenterY - gameY; // the stick's Y points up, the picture's down
+     float inner = kRingInner;
+@@ -242,9 +242,14 @@ bool RingDirection(float gameX, float gameY, float& stickX, float& stickY) {
+     if (TraumaCenterDisc::NewBlood()) {
+         // New Blood's ring is smaller, and round once its 640x480 picture is shown 16:9: center at
+         // (104, 357), tools about 33 units away across and 44 down. The first player's stays there
+-        // with two players.
++        // with two players, and the second's is its mirror image on the right, only there in an operation: in
++        // the menus and the story a click in that place is a click.
++        if (player == kSecondSlot && !TraumaCenterOperation::Playing()) {
++            return false;
++        }
++        const float centerX = player == kSecondSlot ? kGameWidth - 104.0f : 104.0f;
+         constexpr float kAcrossPerDown = (4.0f / 3.0f) / (16.0f / 9.0f);
+-        dx = gameX - 104.0f;
++        dx = gameX - centerX;
+         dy = (357.0f - gameY) * kAcrossPerDown;
+         inner = 13.0f;
+         outer = 46.0f;
+@@ -270,11 +275,11 @@ struct ToolClick {
+ 
+ // Turns a left click on the ring into a stick push. Returns true while that push lasts, so the
+ // caller leaves A unpressed.
+-bool PushToolStick(bool pressed, bool onPicture, float gameX, float gameY, EmulatedInput& input) {
++bool PushToolStick(bool pressed, bool onPicture, float gameX, float gameY, size_t player, EmulatedInput& input) {
+     static ToolClick click;
+     const uint64_t now = NowUs();
+     if (pressed && !click.wasPressed) {
+-        click.active = onPicture && RingDirection(gameX, gameY, click.stickX, click.stickY);
++        click.active = onPicture && RingDirection(gameX, gameY, player, click.stickX, click.stickY);
+         click.startedUs = now;
+     }
+     click.wasPressed = pressed;
+@@ -709,7 +714,7 @@ EmulatedInput ReadControls(size_t player = kEmulatedSlot) {
+             static TraumaCenterTwist::Twist s_twist;
+             input.twistDegrees = s_twist.Update(notches, TraumaCenterMouse::TwistKeys(), holding, NowUs());
+             TraumaCenterMouse::AimAtPicture(gameX, gameY, input, player);
+-            leftIsTool = TraumaCenterMouse::PushToolStick(left, onPicture, gameX, gameY, input);
++            leftIsTool = TraumaCenterMouse::PushToolStick(left, onPicture, gameX, gameY, player, input);
+         }
+         if (left && !leftIsTool) input.buttons |= RemoteButton::kA;
+         if (TraumaCenterMouse::IsRunning() && TraumaCenterMouse::HeldLongEnoughToPinch(left && !leftIsTool) &&

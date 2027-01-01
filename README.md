@@ -108,7 +108,7 @@ Being tested: so far only tried with two copies on one PC.
    starts by itself.
 4. Player 1 chooses in the game's menus: *Data Load*, then the episode, already in Co-Op. Player 2 presses a
    button to connect, and has their own pointer in the operation. Each uses their mouse and keyboard.
-   Player 2 picks the tools with the keyboard (1 to 8, or WASD): clicking the ring is only player 1's.
+   Player 2's tools are in the ring on the right: picked the same way, with a click or the keyboard.
 
 Good to know:
 
@@ -287,7 +287,7 @@ En pruebas: por ahora solo se probó con dos copias en una misma PC.
    juego empieza solo.
 4. El jugador 1 elige en los menús del juego: *Data Load* y luego el episodio, ya en Co-Op. El jugador 2
    aprieta un botón para conectarse y tiene su propio puntero en la operación. Cada uno usa su mouse y teclado.
-   El jugador 2 elige las herramientas con el teclado (1 a 8, o WASD): el clic en el anillo es solo del jugador 1.
+   Las herramientas del jugador 2 están en el anillo de la derecha: se eligen igual, con un clic o con el teclado.
 
 Para tener en cuenta:
 

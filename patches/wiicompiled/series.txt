@@ -109,3 +109,4 @@ aurora-main aurora-wide-picture-band-pieces
 . online-real-wii-remotes
 . translator-yamldotnet-update
 . online-local-pads
+. online-second-player-ring
